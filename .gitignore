@@ -5,6 +5,19 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
 
 # Virtual environments
-.venv
+.venv/
+venv/
+
+# Environment variables
+.env
+
+# Local databases & model caches
+databases/qdrant_data/
+databases/neo4j_data/
+databases/neo4j_logs/
+src/services/model_cache/
+model_cache/
+output/
