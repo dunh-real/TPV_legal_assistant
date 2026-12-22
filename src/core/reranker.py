@@ -60,10 +60,13 @@ class LegalCrossEncoderReranker:
         model = self._get_model()
         if model is None:
             priority = {
-                "direct_match": 0.25,
-                "graph_amendment": 0.20,
-                "vector_hybrid": 0.10,
-                "graph_reference": 0.0,
+                "direct_match": 0.30,
+                "graph_amendment": 0.25,
+                "vector_hybrid": 0.12,
+                "semantic_elaboration": 0.10,
+                "graph_reference": 0.08,
+                "sibling_adjacent": 0.06,
+                "parent_top_down": 0.05,
             }
             ranked = sorted(
                 candidates,
@@ -82,8 +85,11 @@ class LegalCrossEncoderReranker:
         bonus_map = {
             "direct_match": 0.35,
             "graph_amendment": 0.30,
+            "semantic_elaboration": 0.12,
+            "graph_reference": 0.08,
+            "sibling_adjacent": 0.06,
+            "parent_top_down": 0.05,
             "vector_hybrid": 0.0,
-            "graph_reference": 0.05,
         }
 
         rescored: list[RetrievedArticleContext] = []

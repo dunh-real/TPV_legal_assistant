@@ -39,12 +39,18 @@ class LegalAnswerGenerator:
 
         blocks: list[str] = []
         for idx, ctx in enumerate(contexts, start=1):
+            prov_str = ", ".join(ctx.referenced_from)
             source_tag = {
                 "direct_match": "Điều tra cứu đích danh",
                 "vector_hybrid": "Điều tra cứu chính",
-                "graph_reference": f"Điều được dẫn chiếu từ: {', '.join(ctx.referenced_from)}"
-                if ctx.referenced_from
-                else "Điều được dẫn chiếu liên quan",
+                "parent_top_down": f"Điều thuộc Chế định/Mục tổng quan ({prov_str})" if prov_str else "Điều thuộc Mục tổng quan",
+                "sibling_adjacent": f"Điều liền kề cùng Mục/Chương - Quy định bổ trợ/Ngoại lệ ({prov_str})"
+                if prov_str
+                else "Điều liền kề cùng Mục/Chương",
+                "semantic_elaboration": f"Quy định hướng dẫn / Cụ thể hóa liên văn bản ({prov_str})"
+                if prov_str
+                else "Quy định hướng dẫn liên văn bản",
+                "graph_reference": f"Điều được dẫn chiếu từ: {prov_str}" if prov_str else "Điều được dẫn chiếu liên quan",
                 "graph_amendment": "Quy định sửa đổi / bổ sung mới hơn",
             }.get(ctx.retrieval_source, "Căn cứ pháp lý")
 
@@ -60,6 +66,8 @@ class LegalAnswerGenerator:
                 header_lines.append(f"⚠️ Lưu ý sửa đổi/thay thế bởi: {', '.join(ctx.amended_by)}")
             if ctx.guided_by:
                 header_lines.append(f"ℹ️ Văn bản hướng dẫn chi tiết: {', '.join(ctx.guided_by)}")
+            if ctx.defined_concepts:
+                header_lines.append("📖 Giải thích thuật ngữ pháp lý liên quan: " + " | ".join(ctx.defined_concepts))
 
             header_lines.append("Nội dung quy định:")
             header_lines.append(ctx.content.strip())

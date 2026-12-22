@@ -13,11 +13,15 @@ from src.services.embedding_service import HybridEmbeddingService, get_embedding
 
 class LegalGraphRAGRetriever:
     """
-    Luồng truy xuất kết hợp LLM Intent Router + Qdrant Hybrid Search + Neo4j 1-Hop + Reranker:
-    1. Phân tích ý định ngữ nghĩa: nếu là xã giao / ngoài phạm vi / chưa rõ ý -> bỏ qua truy vấn DB ngay lập tức.
-    2. Nếu là câu hỏi pháp lý -> tìm Top-N Khoản/Điểm trên Qdrant (Dense + Sparse BM25 RRF).
-    3. Gom nhóm theo article_id & mở rộng đồ thị 1-hop trên Neo4j.
-    4. Đưa qua Reranker lọc nhiễu và cắt trần Top-K Điều luật chuẩn nhất.
+    Luồng truy xuất Hierarchical Legal GraphRAG (4 Trụ cột):
+    1. LLM Intent Router: ngắt sớm nếu xã giao / ngoài phạm vi pháp luật.
+    2. Qdrant Multi-Level Hybrid Search (RRF): bắt đồng thời tầng Lá (Clause - Bottom-Up) & tầng Cha (ParentTopic - Top-Down).
+    3. Neo4j Multi-Path Graph Traversal & Scoring:
+       - Xổ Top-Down từ Mục/Chương khớp tổng quan
+       - Trượt [:NEXT_ARTICLE] & Hội tụ tầng Cha để bắt điều Ngoại lệ / Cấm liền kề
+       - Kéo định nghĩa thuật ngữ từ (:LegalConcept)
+       - Đi qua [:ELABORATES] & [:ALIGNED_TOPIC] sang Nghị định/Thông tư hướng dẫn + [:REFERENCES] / [:AMENDS]
+    4. Cross-Encoder Reranker: lọc nhiễu và khóa trần Top-K Điều luật chuẩn nhất.
     """
 
     def __init__(
@@ -53,13 +57,12 @@ class LegalGraphRAGRetriever:
             use_router=use_router,
         )
 
-        # Ngắt sớm nếu tin nhắn là chào hỏi xã giao, ngoài lĩnh vực pháp luật hoặc cần hỏi rõ thêm
         if not analyzed.needs_retrieval:
             return analyzed, []
 
-        # 1. Qdrant Hybrid Search (lấy Top-N Khoản/Điểm)
+        # 1. Qdrant Multi-Level Hybrid Search (Clause + ParentTopic)
         dense_vec, sparse_vec = self.embedder.encode_query(analyzed.standalone_query)
-        clause_hits = self.qdrant.hybrid_search(
+        raw_hits = self.qdrant.hybrid_search(
             dense_vector=dense_vec,
             sparse_vector=sparse_vec,
             top_k=self.settings.search_top_k_clauses,
@@ -70,12 +73,21 @@ class LegalGraphRAGRetriever:
         article_scores: dict[str, float] = {}
         matched_clauses_by_article: dict[str, list[str]] = defaultdict(list)
         qdrant_fallback_meta: dict[str, dict[str, Any]] = {}
+        matched_parent_topic_ids: list[str] = []
 
-        for hit in clause_hits:
+        for hit in raw_hits:
+            hit_level = str(hit.get("level") or "clause")
+            hit_score = float(hit.get("score") or 0.0)
+
+            if hit_level == "parent_topic":
+                ptid = str(hit.get("parent_topic_id") or "")
+                if ptid and ptid not in matched_parent_topic_ids and len(matched_parent_topic_ids) < 3:
+                    matched_parent_topic_ids.append(ptid)
+                continue
+
             art_id = str(hit.get("article_id") or "")
             if not art_id:
                 continue
-            hit_score = float(hit.get("score") or 0.0)
             article_scores[art_id] = max(article_scores.get(art_id, 0.0), hit_score)
 
             raw_clause = str(hit.get("raw_text") or "").strip()
@@ -85,7 +97,7 @@ class LegalGraphRAGRetriever:
             if art_id not in qdrant_fallback_meta:
                 qdrant_fallback_meta[art_id] = hit
 
-        # 2. Kết hợp tra cứu trực tiếp trên Neo4j nếu người dùng hỏi đích danh "Điều X"
+        # 2. Kết hợp tra cứu trực tiếp trên Neo4j nếu câu hỏi nêu đích danh "Điều X"
         direct_ids: set[str] = set()
         if analyzed.detected_articles:
             direct_articles = self.neo4j.find_direct_articles(
@@ -102,11 +114,20 @@ class LegalGraphRAGRetriever:
             aid for aid, _ in sorted(article_scores.items(), key=lambda x: x[1], reverse=True)
         ][: max(final_k * 2, 10)]
 
-        # 3. Kéo toàn văn Điều + Mở rộng đồ thị 1-hop từ Neo4j
-        graph_bundle = self.neo4j.fetch_articles_with_1hop_context(
-            article_ids=ordered_primary_ids,
-            expand_graph=expand_graph,
-        )
+        # 3. Truy vấn Đồ thị Đa tầng trên Neo4j (kèm fallback tương thích nếu dùng mock cũ)
+        if hasattr(self.neo4j, "fetch_articles_with_hierarchical_context"):
+            graph_bundle = self.neo4j.fetch_articles_with_hierarchical_context(
+                article_ids=ordered_primary_ids,
+                matched_parent_topic_ids=matched_parent_topic_ids,
+                expand_graph=expand_graph,
+            )
+            expanded_items = graph_bundle.get("expanded", graph_bundle.get("referenced", []))
+        else:
+            graph_bundle = self.neo4j.fetch_articles_with_1hop_context(
+                article_ids=ordered_primary_ids,
+                expand_graph=expand_graph,
+            )
+            expanded_items = graph_bundle.get("referenced", [])
 
         candidates: dict[str, RetrievedArticleContext] = {}
 
@@ -135,6 +156,7 @@ class LegalGraphRAGRetriever:
                 retrieval_source=source_kind,  # type: ignore[arg-type]
                 amended_by=item.get("amended_by", []),
                 guided_by=item.get("guided_by", []),
+                defined_concepts=item.get("defined_concepts", []),
                 matched_clauses=matched_clauses,
             )
 
@@ -157,12 +179,13 @@ class LegalGraphRAGRetriever:
                     matched_clauses=matched_clauses,
                 )
 
-        for ref_item in graph_bundle.get("referenced", []):
-            art = ref_item["article"]
+        # Đưa các Điều mở rộng từ đồ thị đa tầng Neo4j (Top-Down, Anh em liền kề, ELABORATES, REFERENCES, AMENDS)
+        for exp_item in expanded_items:
+            art = exp_item["article"]
             aid = art["node_id"]
             if aid in candidates:
                 existing = candidates[aid]
-                merged_refs = sorted(set(existing.referenced_from + ref_item.get("referenced_from", [])))
+                merged_refs = sorted(set(existing.referenced_from + exp_item.get("referenced_from", [])))
                 candidates[aid] = existing.model_copy(update={"referenced_from": merged_refs})
                 continue
 
@@ -179,9 +202,9 @@ class LegalGraphRAGRetriever:
                 article_heading=art.get("heading", ""),
                 content=art.get("full_text", ""),
                 status=art.get("status", "Đang có hiệu lực"),
-                score=0.35,
-                retrieval_source=ref_item.get("source_type", "graph_reference"),
-                referenced_from=ref_item.get("referenced_from", []),
+                score=float(exp_item.get("graph_score", 0.45)),
+                retrieval_source=exp_item.get("source_type", "graph_reference"),
+                referenced_from=exp_item.get("referenced_from", []),
             )
 
         # 4. Rerank, lọc nhiễu và cắt trần cứng Top-K Điều luật

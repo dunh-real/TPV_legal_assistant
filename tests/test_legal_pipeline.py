@@ -76,6 +76,31 @@ def test_rewrite_and_structure_chunking_on_sample_law():
     # Bộ luật 45/2019/QH14 thay thế Bộ luật 10/2012/QH13
     assert ("45_2019_QH14", "10_2012_QH13", "REPLACES") in rel_triples
 
+    # 7. Kiểm tra 3 Trụ cột Đồ thị Đa tầng mới trong ChunkingService:
+    # - Trụ cột 1: ParentTopicUnit (Hồ sơ ngữ nghĩa tầng Mục & Chương)
+    parent_ids = {pt.node_id for pt in result.parent_topics}
+    assert "45_2019_QH14:CHUONG_III:MUC_3" in parent_ids
+    assert "45_2019_QH14:CHUONG_III" in parent_ids
+    muc_3_topic = next(pt for pt in result.parent_topics if pt.node_id == "45_2019_QH14:CHUONG_III:MUC_3")
+    assert "45_2019_QH14:Dieu_36" in muc_3_topic.child_article_ids
+    assert "Điều 36" in muc_3_topic.summary_text
+
+    # - Trụ cột 2: Chuỗi thứ tự lập pháp [:NEXT_ARTICLE] (nối trong cùng Mục/Chương, không nối vọt qua ranh giới Chương)
+    next_pairs = {(e.from_article_id, e.to_article_id) for e in result.next_article_edges}
+    assert ("45_2019_QH14:Dieu_1", "45_2019_QH14:Dieu_3") in next_pairs
+    assert ("45_2019_QH14:Dieu_35", "45_2019_QH14:Dieu_36") in next_pairs
+    assert ("45_2019_QH14:Dieu_36", "45_2019_QH14:Dieu_39") in next_pairs
+    assert ("45_2019_QH14:Dieu_39", "45_2019_QH14:Dieu_40") in next_pairs
+    assert ("45_2019_QH14:Dieu_3", "45_2019_QH14:Dieu_35") not in next_pairs
+
+    # - Trụ cột 4: Bóc tách Node Khái niệm chuẩn (:LegalConcept) từ Điều 3 "Giải thích từ ngữ"
+    concept_ids = {c.concept_id for c in result.concepts}
+    assert "CONCEPT:NGUOI_LAO_DONG" in concept_ids
+    assert "CONCEPT:NGUOI_SU_DUNG_LAO_DONG" in concept_ids
+    concept_rels = {(r.article_id, r.concept_id, r.relation_type) for r in result.concept_relations}
+    assert ("45_2019_QH14:Dieu_3", "CONCEPT:NGUOI_LAO_DONG", "DEFINES_CONCEPT") in concept_rels
+    assert ("45_2019_QH14:Dieu_36", "CONCEPT:NGUOI_LAO_DONG", "USES_CONCEPT") in concept_rels
+
 
 def test_query_processor_and_sparse_bm25():
     # 1. Kiểm tra chế độ fallback (không dùng LLM Router):
@@ -329,4 +354,106 @@ def test_qdrant_hybrid_rrf_and_graph_retriever_end_to_end(tmp_path):
     analyzed, results = retriever.retrieve("tự ý bỏ việc 05 ngày làm việc liên tục bị chấm dứt hợp đồng", top_k=4)
     returned_ids = [r.article_id for r in results]
     assert "45_2019_QH14:Dieu_36" in returned_ids
+
+
+def test_cross_document_semantic_parent_and_article_learning(tmp_path):
+    """Kiểm thử Trụ cột 3: Tự động học cạnh [:ALIGNED_TOPIC] giữa các tầng Cha & [:ELABORATES] giữa Luật <-> Nghị định."""
+    from qdrant_client import QdrantClient
+
+    from databases.qdrant_client import QdrantVectorClient
+    from src.core.generator import LegalAnswerGenerator
+    from src.services.ingestion_service import LegalIngestionService
+
+    chunker = ChunkingService()
+    law_res = chunker.process_file(SAMPLE_LAW_PATH)
+
+    decree_file = tmp_path / "nghi_dinh_145_mau.txt"
+    decree_file.write_text(
+        """CHÍNH PHỦ
+Số: 145/2020/NĐ-CP
+Hà Nội, ngày 14 tháng 12 năm 2020
+
+NGHỊ ĐỊNH
+QUY ĐỊNH CHI TIẾT VÀ HƯỚNG DẪN THI HÀNH MỘT SỐ ĐIỀU CỦA BỘ LUẬT LAO ĐỘNG VỀ ĐIỀU KIỆN LAO ĐỘNG VÀ QUAN HỆ LAO ĐỘNG
+
+Căn cứ Bộ luật Lao động số 45/2019/QH14;
+
+Chương II
+HỢP ĐỒNG LAO ĐỘNG
+
+Mục 2
+CHẤM DỨT HỢP ĐỒNG LAO ĐỘNG
+
+Điều 7. Ngành, nghề, công việc đặc thù và thời hạn báo trước khi đơn phương chấm dứt hợp đồng lao động
+1. Ngành, nghề, công việc đặc thù gồm thành viên tổ bay, nhân viên kỹ thuật bảo dưỡng tàu bay, thuyền viên làm việc trên tàu Việt Nam hoạt động ở nước ngoài.
+2. Khi người lao động làm ngành, nghề, công việc đặc thù đơn phương chấm dứt hợp đồng lao động không xác định thời hạn thì phải báo trước ít nhất 120 ngày.
+""",
+        encoding="utf-8",
+    )
+
+    qdrant_mem = QdrantVectorClient.__new__(QdrantVectorClient)
+    qdrant_mem.collection_name = "test_multilayer_graph"
+    qdrant_mem.dense_dim = 4
+    qdrant_mem.mode = "local"
+    qdrant_mem.client = QdrantClient(":memory:")
+    qdrant_mem._collection_ready = False
+
+    sparse_embedder = VietnameseBM25SparseEmbedding()
+
+    # Giả lập vector Dense ngữ nghĩa: các đoạn nói về "hợp đồng lao động / chấm dứt / báo trước" có hướng gần [1, 0, 0, 0],
+    # các đoạn khác có hướng [0, 1, 0, 0] để kiểm tra thuật toán học Cosine trên Qdrant.
+    def semantic_fake_dense(text: str) -> list[float]:
+        low = text.lower()
+        if "chấm dứt hợp đồng" in low or "hợp đồng lao động" in low:
+            return [0.98, 0.20, 0.0, 0.0]
+        return [0.0, 0.98, 0.20, 0.0]
+
+    mock_embedder = MagicMock()
+    mock_embedder.encode_documents.side_effect = lambda texts, batch_size=32: (
+        [semantic_fake_dense(t) for t in texts],
+        sparse_embedder.embed(texts),
+    )
+
+    mock_neo4j = MagicMock()
+    mock_neo4j.get_related_doc_ids.return_value = []
+    mock_neo4j.upsert_semantic_edges.side_effect = lambda edges: len(edges)
+
+    ingestor = LegalIngestionService(
+        chunker=chunker,
+        embedder=mock_embedder,
+        neo4j_client=mock_neo4j,
+        qdrant_client=qdrant_mem,
+    )
+
+    # 1. Nạp Bộ luật Lao động trước
+    resp_law = ingestor.ingest_file(SAMPLE_LAW_PATH)
+    assert resp_law.parent_topics_count >= 3
+    assert resp_law.concepts_count >= 2
+
+    # 2. Nạp Nghị định 145 sau -> phải tự động học được cả cạnh ALIGNED_TOPIC (tầng Cha) và ELABORATES (tầng Điều)
+    resp_decree = ingestor.ingest_file(decree_file)
+    assert resp_decree.learned_semantic_edges_count >= 2
+
+    learned_edges = mock_neo4j.upsert_semantic_edges.call_args[0][0]
+    rel_types = {e.relation_type for e in learned_edges}
+    assert "ALIGNED_TOPIC" in rel_types
+    assert "ELABORATES" in rel_types
+
+    # Kiểm tra hiển thị Hồ sơ pháp lý có cả giải thích thuật ngữ LegalConcept & nhãn Cụ thể hóa liên văn bản
+    dossier_str = LegalAnswerGenerator.format_legal_dossier(
+        [
+            RetrievedArticleContext(
+                article_id="145_2020_ND_CP:Dieu_7",
+                doc_title="NGHỊ ĐỊNH QUY ĐỊNH CHI TIẾT BỘ LUẬT LAO ĐỘNG",
+                doc_number="145/2020/NĐ-CP",
+                article_heading="Điều 7. Ngành, nghề, công việc đặc thù và thời hạn báo trước",
+                content="Báo trước ít nhất 120 ngày đối với thành viên tổ bay.",
+                retrieval_source="semantic_elaboration",
+                referenced_from=["Điều 35 (45/2019/QH14)"],
+                defined_concepts=["Người lao động là người làm việc cho người sử dụng lao động theo thỏa thuận."],
+            )
+        ]
+    )
+    assert "Quy định hướng dẫn / Cụ thể hóa liên văn bản" in dossier_str
+    assert "Giải thích thuật ngữ pháp lý liên quan" in dossier_str
 

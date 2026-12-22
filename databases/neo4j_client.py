@@ -1,3 +1,4 @@
+import re
 from functools import lru_cache
 from typing import Any, Optional
 
@@ -9,18 +10,27 @@ from src.models.schemas import (
     ArticleNode,
     ChunkingResult,
     GraphNeighbor,
+    SemanticGraphEdge,
 )
 
-ALLOWED_LABELS = {"LegalDocument", "Article", "Clause"}
+ALLOWED_LABELS = {"LegalDocument", "Chapter", "Section", "Article", "Clause"}
 ALLOWED_RELATIONS = {"REFERENCES", "AMENDS", "GUIDES", "REPLACES"}
+ALLOWED_SEMANTIC_LABELS = {"Chapter", "Section", "Article"}
+ALLOWED_SEMANTIC_RELATIONS = {"ALIGNED_TOPIC", "ELABORATES"}
+
+EXCEPTION_OR_CONSEQUENCE_RE = re.compile(
+    r"(không được|trái pháp luật|nghĩa vụ|trách nhiệm|bồi thường|ngoại lệ|trình tự|thủ tục|hậu quả|hủy bỏ)",
+    re.IGNORECASE,
+)
 
 
 class Neo4jGraphClient:
     """
-    Quản lý Legal Knowledge Graph trên Neo4j:
-    - Lưu cấu trúc phân cấp: LegalDocument <- Chapter <- Section <- Article <- Clause
-    - Lưu mạng lưới tham chiếu & hiệu lực: REFERENCES, AMENDS, GUIDES, REPLACES
-    - Hỗ trợ mở rộng ngữ cảnh 1-hop tốc độ cao (~10-20ms) phục vụ GraphRAG.
+    Quản lý Đồ thị Pháp lý Đa tầng (4-Pillar Multi-Layer Legal Knowledge Graph) trên Neo4j:
+    1. Phân cấp có hồ sơ ngữ nghĩa: LegalDocument <- Chapter <- Section <- Article <- Clause
+    2. Chuỗi thứ tự lập pháp: (:Article)-[:NEXT_ARTICLE]->(:Article) bắt cặp Quy tắc - Ngoại lệ
+    3. Liên kết ngữ nghĩa tự học liên văn bản: [:ALIGNED_TOPIC] (cấp Chương/Mục) & [:ELABORATES] (cấp Điều)
+    4. Trung tâm khái niệm chuẩn: (:Article)-[:DEFINES_CONCEPT | :USES_CONCEPT]->(:LegalConcept)
     """
 
     def __init__(
@@ -66,6 +76,7 @@ class Neo4jGraphClient:
             "CREATE CONSTRAINT section_node_id IF NOT EXISTS FOR (s:Section) REQUIRE s.node_id IS UNIQUE",
             "CREATE CONSTRAINT article_node_id IF NOT EXISTS FOR (a:Article) REQUIRE a.node_id IS UNIQUE",
             "CREATE CONSTRAINT clause_node_id IF NOT EXISTS FOR (cl:Clause) REQUIRE cl.node_id IS UNIQUE",
+            "CREATE CONSTRAINT legal_concept_id IF NOT EXISTS FOR (lc:LegalConcept) REQUIRE lc.concept_id IS UNIQUE",
             "CREATE INDEX article_num_idx IF NOT EXISTS FOR (a:Article) ON (a.article_num)",
             "CREATE INDEX legal_doc_number_idx IF NOT EXISTS FOR (d:LegalDocument) ON (d.number)",
         ]
@@ -75,7 +86,7 @@ class Neo4jGraphClient:
         self._schema_initialized = True
 
     def upsert_chunking_result(self, result: ChunkingResult) -> None:
-        """Ghi hàng loạt (Batch UNWIND) toàn bộ cấu trúc văn bản luật và cạnh quan hệ vào Neo4j."""
+        """Ghi hàng loạt (Batch UNWIND) cấu trúc đa tầng, chuỗi NEXT_ARTICLE, LegalConcept và cạnh tham chiếu vào Neo4j."""
         self.init_schema()
         doc = result.document
 
@@ -107,7 +118,7 @@ class Neo4jGraphClient:
                 ),
             )
 
-            # 2. Batch Upsert Chapters
+            # 2. Batch Upsert Chapters (kèm summary_text tầng Cha)
             if result.chapters:
                 session.run(
                     """
@@ -116,6 +127,7 @@ class Neo4jGraphClient:
                     SET c.doc_id = ch.doc_id,
                         c.chapter_code = ch.chapter_code,
                         c.title = ch.title,
+                        c.summary_text = ch.summary_text,
                         c.order = ch.order
                     WITH c, ch
                     MATCH (d:LegalDocument {doc_id: ch.doc_id})
@@ -124,7 +136,7 @@ class Neo4jGraphClient:
                     chapters=[c.model_dump() for c in result.chapters],
                 )
 
-            # 3. Batch Upsert Sections
+            # 3. Batch Upsert Sections (kèm summary_text tầng Cha)
             if result.sections:
                 session.run(
                     """
@@ -134,6 +146,7 @@ class Neo4jGraphClient:
                         s.chapter_id = sec.chapter_id,
                         s.section_code = sec.section_code,
                         s.title = sec.title,
+                        s.summary_text = sec.summary_text,
                         s.order = sec.order
                     WITH s, sec
                     OPTIONAL MATCH (c:Chapter {node_id: sec.chapter_id})
@@ -188,7 +201,20 @@ class Neo4jGraphClient:
                     articles=[a.model_dump() for a in result.articles],
                 )
 
-            # 5. Batch Upsert Clauses
+            # 5. Batch Upsert Chuỗi thứ tự lập pháp (:Article)-[:NEXT_ARTICLE]->(:Article)
+            if result.next_article_edges:
+                session.run(
+                    """
+                    UNWIND $edges AS e
+                    MATCH (a1:Article {node_id: e.from_article_id})
+                    MATCH (a2:Article {node_id: e.to_article_id})
+                    MERGE (a1)-[r:NEXT_ARTICLE]->(a2)
+                    SET r.parent_scope_id = e.parent_scope_id
+                    """,
+                    edges=[e.model_dump() for e in result.next_article_edges],
+                )
+
+            # 6. Batch Upsert Clauses
             if result.clauses:
                 session.run(
                     """
@@ -196,6 +222,7 @@ class Neo4jGraphClient:
                     MERGE (k:Clause {node_id: cl.node_id})
                     SET k.qdrant_point_id = cl.qdrant_point_id,
                         k.article_id = cl.article_id,
+                        k.parent_topic_id = cl.parent_topic_id,
                         k.doc_id = cl.doc_id,
                         k.doc_number = cl.doc_number,
                         k.clause_label = cl.clause_label,
@@ -209,7 +236,80 @@ class Neo4jGraphClient:
                     clauses=[c.model_dump() for c in result.clauses],
                 )
 
-            # 6. Batch Upsert Cross-References & Inter-Document Relations (với Stub Node chờ sẵn)
+            # 7. Batch Upsert LegalConcept Nodes & DEFINES_CONCEPT / USES_CONCEPT
+            if result.concepts:
+                session.run(
+                    """
+                    UNWIND $concepts AS cp
+                    MERGE (lc:LegalConcept {concept_id: cp.concept_id})
+                    SET lc.term = cp.term,
+                        lc.definition = cp.definition,
+                        lc.defined_in_article_id = cp.defined_in_article_id,
+                        lc.doc_id = cp.doc_id,
+                        lc.doc_number = cp.doc_number,
+                        lc.doc_title = cp.doc_title
+                    """,
+                    concepts=[c.model_dump() for c in result.concepts],
+                )
+
+            if result.concept_relations:
+                defines_list = [r.model_dump() for r in result.concept_relations if r.relation_type == "DEFINES_CONCEPT"]
+                uses_list = [r.model_dump() for r in result.concept_relations if r.relation_type == "USES_CONCEPT"]
+                if defines_list:
+                    session.run(
+                        """
+                        UNWIND $rels AS rel
+                        MATCH (a:Article {node_id: rel.article_id})
+                        MATCH (lc:LegalConcept {concept_id: rel.concept_id})
+                        MERGE (a)-[:DEFINES_CONCEPT]->(lc)
+                        """,
+                        rels=defines_list,
+                    )
+                if uses_list:
+                    session.run(
+                        """
+                        UNWIND $rels AS rel
+                        MATCH (a:Article {node_id: rel.article_id})
+                        MATCH (lc:LegalConcept {concept_id: rel.concept_id})
+                        MERGE (a)-[:USES_CONCEPT]->(lc)
+                        """,
+                        rels=uses_list,
+                    )
+
+            # Tự động nối các Điều của văn bản mới vào các LegalConcept đã tồn tại sẵn từ các Bộ luật khác trong Neo4j
+            existing_concepts = session.run(
+                """
+                MATCH (lc:LegalConcept)
+                WHERE lc.doc_id <> $doc_id
+                RETURN lc.concept_id AS concept_id, lc.term AS term
+                LIMIT 500
+                """,
+                doc_id=doc.doc_id,
+            ).data()
+            if existing_concepts and result.articles:
+                cross_concept_uses: list[dict[str, str]] = []
+                compiled_ext = [
+                    (c["concept_id"], re.compile(rf"(?<!\w){re.escape(str(c['term']).lower())}(?!\w)"))
+                    for c in existing_concepts
+                    if c.get("term")
+                ]
+                for art in result.articles:
+                    low_txt = art.full_text.lower()
+                    for cid, pat in compiled_ext:
+                        if pat.search(low_txt):
+                            cross_concept_uses.append({"article_id": art.node_id, "concept_id": cid})
+                if cross_concept_uses:
+                    session.run(
+                        """
+                        UNWIND $rels AS rel
+                        MATCH (a:Article {node_id: rel.article_id})
+                        MATCH (lc:LegalConcept {concept_id: rel.concept_id})
+                        MERGE (a)-[:USES_CONCEPT]->(lc)
+                        """,
+                        rels=cross_concept_uses,
+                    )
+
+            # 8. Batch Upsert Cross-References & Inter-Document Relations (với Stub Node chờ sẵn)
             grouped: dict[tuple[str, str, str], list[dict[str, str]]] = {}
             for rel in result.relations:
                 if (
@@ -240,97 +340,299 @@ class Neo4jGraphClient:
                 """
                 session.run(cypher, items=items)
 
+    def upsert_semantic_edges(self, edges: list[SemanticGraphEdge]) -> int:
+        """Ghi các cạnh ngữ nghĩa tự học [:ALIGNED_TOPIC] (giữa các tầng Cha) và [:ELABORATES] (giữa các Điều) vào Neo4j."""
+        if not edges:
+            return 0
+
+        self.init_schema()
+        grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        count = 0
+        for edge in edges:
+            if (
+                edge.source_label not in ALLOWED_SEMANTIC_LABELS
+                or edge.target_label not in ALLOWED_SEMANTIC_LABELS
+                or edge.relation_type not in ALLOWED_SEMANTIC_RELATIONS
+            ):
+                continue
+            key = (edge.source_label, edge.target_label, edge.relation_type)
+            grouped.setdefault(key, []).append(
+                {
+                    "source_id": edge.source_id,
+                    "target_id": edge.target_id,
+                    "score": round(float(edge.score), 4),
+                }
+            )
+            count += 1
+
+        with self.driver.session(database=self.database) as session:
+            for (src_label, tgt_label, rel_type), items in grouped.items():
+                cypher = f"""
+                UNWIND $items AS item
+                MATCH (src:{src_label} {{node_id: item.source_id}})
+                MATCH (tgt:{tgt_label} {{node_id: item.target_id}})
+                MERGE (src)-[r:{rel_type}]->(tgt)
+                SET r.score = item.score
+                """
+                session.run(cypher, items=items)
+        return count
+
+    def get_related_doc_ids(self, doc_id: str) -> list[str]:
+        """Lấy danh sách doc_id có quan hệ GUIDES / AMENDS với văn bản hiện tại."""
+        with self.driver.session(database=self.database) as session:
+            recs = session.run(
+                """
+                MATCH (d:LegalDocument {doc_id: $doc_id})-[:GUIDES|AMENDS]-(other:LegalDocument)
+                WHERE coalesce(other.is_stub, false) = false
+                RETURN DISTINCT other.doc_id AS doc_id
+                """,
+                doc_id=doc_id,
+            )
+            return [r["doc_id"] for r in recs if r.get("doc_id")]
+
+    def fetch_articles_with_hierarchical_context(
+        self,
+        article_ids: list[str],
+        matched_parent_topic_ids: Optional[list[str]] = None,
+        expand_graph: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Truy vấn Đồ thị Đa tầng & Chấm điểm Đường đi trên Neo4j:
+        1. Điều chính + Cảnh báo sửa đổi/hướng dẫn + Định nghĩa thuật ngữ từ (:LegalConcept)
+        2. Top-Down: Xổ các Điều cốt lõi khi câu hỏi tổng quan khớp trúng tầng Cha (Section/Chapter)
+        3. Hội tụ Cha & Chuỗi thứ tự [:NEXT_ARTICLE]: Kéo Điều anh em liền kề (Quy tắc <-> Ngoại lệ cấm)
+        4. Liên kết ngữ nghĩa liên văn bản: Đi qua [:ELABORATES] và [:ALIGNED_TOPIC] giữa Luật <-> Nghị định
+        5. Dẫn chiếu trực tiếp & Sửa đổi: [:REFERENCES], [:AMENDS], [:REPLACES]
+        """
+        matched_parent_ids = [p for p in (matched_parent_topic_ids or []) if p]
+        if not article_ids and not matched_parent_ids:
+            return {"primary": [], "expanded": []}
+
+        with self.driver.session(database=self.database) as session:
+            # 1. Lấy thông tin đầy đủ của các Điều chính + Định nghĩa khái niệm (:LegalConcept)
+            primary_list: list[dict[str, Any]] = []
+            if article_ids:
+                primary_records = session.run(
+                    """
+                    UNWIND $article_ids AS aid
+                    MATCH (a:Article {node_id: aid})
+                    WHERE coalesce(a.is_stub, false) = false
+                    OPTIONAL MATCH (a)-[:IN_DOCUMENT]->(d:LegalDocument)
+                    OPTIONAL MATCH (mod_doc:LegalDocument)-[mrel:AMENDS|REPLACES|GUIDES]->(d)
+                    WHERE coalesce(mod_doc.is_stub, false) = false
+                    OPTIONAL MATCH (mod_art:Article)-[arel:AMENDS|REPLACES]->(a)
+                    WHERE coalesce(mod_art.is_stub, false) = false
+                    OPTIONAL MATCH (a)-[:USES_CONCEPT]->(lc:LegalConcept)
+                    RETURN a AS article,
+                           collect(DISTINCT CASE WHEN type(mrel) IN ['AMENDS', 'REPLACES']
+                               THEN mod_doc.title + ' (' + mod_doc.number + ')' END) AS doc_amendments,
+                           collect(DISTINCT CASE WHEN type(mrel) = 'GUIDES'
+                               THEN mod_doc.title + ' (' + mod_doc.number + ')' END) AS doc_guides,
+                           collect(DISTINCT CASE WHEN mod_art IS NOT NULL
+                               THEN mod_art.heading + ' - ' + mod_art.doc_number END) AS art_amendments,
+                           collect(DISTINCT CASE WHEN lc IS NOT NULL
+                               THEN lc.definition END)[0..4] AS defined_concepts
+                    """,
+                    article_ids=article_ids,
+                )
+                for rec in primary_records:
+                    art_props = dict(rec["article"])
+                    amended_by = [x for x in (rec["doc_amendments"] + rec["art_amendments"]) if x]
+                    guided_by = [x for x in rec["doc_guides"] if x]
+                    concepts = [x for x in rec["defined_concepts"] if x]
+                    primary_list.append(
+                        {
+                            "article": art_props,
+                            "amended_by": amended_by,
+                            "guided_by": guided_by,
+                            "defined_concepts": concepts,
+                        }
+                    )
+
+            expanded_by_id: dict[str, dict[str, Any]] = {}
+            exclude_set = set(article_ids)
+
+            def register_candidate(
+                art_dict: dict[str, Any],
+                source_type: str,
+                graph_score: float,
+                provenance: list[str],
+            ) -> None:
+                aid = str(art_dict.get("node_id") or "")
+                if not aid or aid in exclude_set:
+                    return
+                if aid not in expanded_by_id:
+                    expanded_by_id[aid] = {
+                        "article": art_dict,
+                        "source_type": source_type,
+                        "graph_score": graph_score,
+                        "referenced_from": [p for p in provenance if p],
+                    }
+                else:
+                    cur = expanded_by_id[aid]
+                    merged_prov = sorted(set(cur["referenced_from"] + [p for p in provenance if p]))
+                    cur["referenced_from"] = merged_prov
+                    # Cộng thưởng nhẹ khi 1 Điều được hội tụ từ nhiều đường đồ thị khác nhau
+                    if graph_score > cur["graph_score"]:
+                        cur["source_type"] = source_type
+                    cur["graph_score"] = min(1.15, max(cur["graph_score"], graph_score) + 0.06)
+
+            # 2. Top-Down Expansion: Mở các Điều con khi câu hỏi khớp trúng tầng Cha (Section / Chapter)
+            if matched_parent_ids:
+                topdown_recs = session.run(
+                    """
+                    UNWIND $pids AS pid
+                    MATCH (p {node_id: pid})
+                    WHERE (p:Section OR p:Chapter)
+                    MATCH (child:Article)-[:BELONGS_TO*1..2]->(p)
+                    WHERE coalesce(child.is_stub, false) = false
+                      AND NOT child.node_id IN $exclude_ids
+                    WITH child, p
+                    ORDER BY child.order ASC
+                    RETURN child AS article,
+                           collect(DISTINCT p.title + ' (' + child.doc_number + ')') AS parent_titles
+                    LIMIT 6
+                    """,
+                    pids=matched_parent_ids,
+                    exclude_ids=list(exclude_set),
+                )
+                for rec in topdown_recs:
+                    register_candidate(
+                        dict(rec["article"]),
+                        source_type="parent_top_down",
+                        graph_score=0.72,
+                        provenance=rec["parent_titles"],
+                    )
+
+            if not expand_graph or not article_ids:
+                ranked = sorted(expanded_by_id.values(), key=lambda x: x["graph_score"], reverse=True)[:14]
+                return {"primary": primary_list, "expanded": ranked}
+
+            # 3. Đường A: Tham chiếu trực tiếp [:REFERENCES] & Sửa đổi [:AMENDS | :REPLACES]
+            ref_and_amend_recs = session.run(
+                """
+                UNWIND $article_ids AS aid
+                MATCH (src:Article {node_id: aid})-[:REFERENCES]->(ref:Article)
+                WHERE coalesce(ref.is_stub, false) = false
+                  AND NOT ref.node_id IN $article_ids
+                RETURN ref AS article,
+                       collect(DISTINCT src.heading + ' (' + src.doc_number + ')') AS provenance,
+                       'graph_reference' AS source_type,
+                       0.82 AS base_score
+                LIMIT 10
+                UNION
+                UNWIND $article_ids AS aid
+                MATCH (amending:Article)-[:AMENDS|REPLACES]->(target:Article {node_id: aid})
+                WHERE coalesce(amending.is_stub, false) = false
+                  AND NOT amending.node_id IN $article_ids
+                RETURN amending AS article,
+                       collect(DISTINCT target.heading + ' (' + target.doc_number + ')') AS provenance,
+                       'graph_amendment' AS source_type,
+                       0.95 AS base_score
+                LIMIT 8
+                """,
+                article_ids=article_ids,
+            )
+            for rec in ref_and_amend_recs:
+                register_candidate(
+                    dict(rec["article"]),
+                    source_type=rec["source_type"],
+                    graph_score=float(rec["base_score"]),
+                    provenance=rec["provenance"],
+                )
+
+            # 4. Đường B: Chuỗi liền kề [:NEXT_ARTICLE] & Hội tụ tầng Cha (Section / Chapter Convergence)
+            sibling_recs = session.run(
+                """
+                UNWIND $article_ids AS aid
+                MATCH (src:Article {node_id: aid})-[:NEXT_ARTICLE]-(adj:Article)
+                WHERE coalesce(adj.is_stub, false) = false
+                  AND NOT adj.node_id IN $article_ids
+                OPTIONAL MATCH (adj)-[:BELONGS_TO]->(parent)<-[:BELONGS_TO]-(conv:Article)
+                WHERE (parent:Section OR parent:Chapter) AND conv.node_id IN $article_ids
+                WITH adj,
+                     collect(DISTINCT src.heading) AS neighbor_of,
+                     count(DISTINCT conv) AS parent_convergence_hits
+                RETURN adj AS article,
+                       neighbor_of AS provenance,
+                       parent_convergence_hits AS convergence
+                LIMIT 10
+                """,
+                article_ids=article_ids,
+            )
+            for rec in sibling_recs:
+                art_d = dict(rec["article"])
+                conv_hits = int(rec["convergence"] or 0)
+                score = 0.60 + (0.14 if conv_hits >= 2 else 0.0)
+                if EXCEPTION_OR_CONSEQUENCE_RE.search(str(art_d.get("heading") or "")):
+                    score += 0.12
+                register_candidate(
+                    art_d,
+                    source_type="sibling_adjacent",
+                    graph_score=score,
+                    provenance=[f"Liền kề cùng Mục/Chương với {p}" for p in rec["provenance"][:2]],
+                )
+
+            # 5. Đường C: Cạnh Ngữ nghĩa Liên văn bản tự học ([:ELABORATES] & Tầng Cha [:ALIGNED_TOPIC])
+            semantic_recs = session.run(
+                """
+                UNWIND $article_ids AS aid
+                MATCH (src:Article {node_id: aid})-[e:ELABORATES]-(elab:Article)
+                WHERE coalesce(elab.is_stub, false) = false
+                  AND NOT elab.node_id IN $article_ids
+                RETURN elab AS article,
+                       collect(DISTINCT src.heading + ' (' + src.doc_number + ')') AS provenance,
+                       max(coalesce(e.score, 0.78)) * 0.88 AS sem_score
+                LIMIT 8
+                UNION
+                UNWIND $article_ids AS aid
+                MATCH (src:Article {node_id: aid})-[:BELONGS_TO]->(p)-[at:ALIGNED_TOPIC]-(other_p)<-[:BELONGS_TO]-(elab2:Article)
+                WHERE coalesce(elab2.is_stub, false) = false
+                  AND NOT elab2.node_id IN $article_ids
+                  AND elab2.doc_id <> src.doc_id
+                WITH elab2, p, other_p, max(coalesce(at.score, 0.78)) AS topic_score
+                ORDER BY topic_score DESC, elab2.order ASC
+                RETURN elab2 AS article,
+                       collect(DISTINCT p.title + ' <-> ' + other_p.title) AS provenance,
+                       topic_score * 0.70 AS sem_score
+                LIMIT 6
+                """,
+                article_ids=article_ids,
+            )
+            for rec in semantic_recs:
+                register_candidate(
+                    dict(rec["article"]),
+                    source_type="semantic_elaboration",
+                    graph_score=float(rec["sem_score"]),
+                    provenance=rec["provenance"],
+                )
+
+            ranked_expanded = sorted(
+                expanded_by_id.values(),
+                key=lambda x: x["graph_score"],
+                reverse=True,
+            )[:14]
+
+            return {
+                "primary": primary_list,
+                "expanded": ranked_expanded,
+            }
+
     def fetch_articles_with_1hop_context(
         self,
         article_ids: list[str],
         expand_graph: bool = True,
     ) -> dict[str, Any]:
-        """
-        Truy xuất toàn văn các Điều chính từ Neo4j và mở rộng 1-hop lấy:
-        - Các Điều được tham chiếu trực tiếp ([:REFERENCES])
-        - Thông tin văn bản/điều luật sửa đổi, hướng dẫn, thay thế (<-[:AMENDS|:REPLACES|:GUIDES]-)
-        """
-        if not article_ids:
-            return {"primary": [], "referenced": [], "amendments": []}
-
-        with self.driver.session(database=self.database) as session:
-            primary_records = session.run(
-                """
-                UNWIND $article_ids AS aid
-                MATCH (a:Article {node_id: aid})
-                WHERE coalesce(a.is_stub, false) = false
-                OPTIONAL MATCH (a)-[:IN_DOCUMENT]->(d:LegalDocument)
-                OPTIONAL MATCH (mod_doc:LegalDocument)-[mrel:AMENDS|REPLACES|GUIDES]->(d)
-                WHERE coalesce(mod_doc.is_stub, false) = false
-                OPTIONAL MATCH (mod_art:Article)-[arel:AMENDS|REPLACES]->(a)
-                WHERE coalesce(mod_art.is_stub, false) = false
-                RETURN a AS article,
-                       collect(DISTINCT CASE WHEN type(mrel) IN ['AMENDS', 'REPLACES']
-                           THEN mod_doc.title + ' (' + mod_doc.number + ')' END) AS doc_amendments,
-                       collect(DISTINCT CASE WHEN type(mrel) = 'GUIDES'
-                           THEN mod_doc.title + ' (' + mod_doc.number + ')' END) AS doc_guides,
-                       collect(DISTINCT CASE WHEN mod_art IS NOT NULL
-                           THEN mod_art.heading + ' - ' + mod_art.doc_number END) AS art_amendments
-                """,
-                article_ids=article_ids,
-            )
-
-            primary_list: list[dict[str, Any]] = []
-            for rec in primary_records:
-                art_props = dict(rec["article"])
-                amended_by = [x for x in (rec["doc_amendments"] + rec["art_amendments"]) if x]
-                guided_by = [x for x in rec["doc_guides"] if x]
-                primary_list.append(
-                    {
-                        "article": art_props,
-                        "amended_by": amended_by,
-                        "guided_by": guided_by,
-                    }
-                )
-
-            if not expand_graph:
-                return {"primary": primary_list, "referenced": [], "amendments": []}
-
-            # Mở rộng 1-hop: các Điều được dẫn chiếu hoặc các Điều mới sửa đổi trực tiếp Điều hiện tại
-            neighbor_records = session.run(
-                """
-                UNWIND $article_ids AS aid
-                MATCH (src:Article {node_id: aid})
-                MATCH (src)-[r:REFERENCES]->(ref:Article)
-                WHERE coalesce(ref.is_stub, false) = false
-                  AND NOT ref.node_id IN $article_ids
-                RETURN ref AS article,
-                       collect(DISTINCT src.heading + ' (' + src.doc_number + ')') AS referenced_from,
-                       'graph_reference' AS source_type
-                LIMIT 15
-                UNION
-                UNWIND $article_ids AS aid
-                MATCH (target:Article {node_id: aid})
-                MATCH (amending:Article)-[r:AMENDS|REPLACES]->(target)
-                WHERE coalesce(amending.is_stub, false) = false
-                  AND NOT amending.node_id IN $article_ids
-                RETURN amending AS article,
-                       collect(DISTINCT target.heading + ' (' + target.doc_number + ')') AS referenced_from,
-                       'graph_amendment' AS source_type
-                LIMIT 10
-                """,
-                article_ids=article_ids,
-            )
-
-            referenced_list: list[dict[str, Any]] = []
-            for rec in neighbor_records:
-                referenced_list.append(
-                    {
-                        "article": dict(rec["article"]),
-                        "referenced_from": [x for x in rec["referenced_from"] if x],
-                        "source_type": rec["source_type"],
-                    }
-                )
-
-            return {
-                "primary": primary_list,
-                "referenced": referenced_list,
-            }
+        """Alias tương thích ngược: chuyển tiếp sang truy vấn đồ thị đa tầng."""
+        res = self.fetch_articles_with_hierarchical_context(
+            article_ids=article_ids,
+            matched_parent_topic_ids=None,
+            expand_graph=expand_graph,
+        )
+        return {
+            "primary": res["primary"],
+            "referenced": res["expanded"],
+        }
 
     def find_direct_articles(
         self,
@@ -338,7 +640,6 @@ class Neo4jGraphClient:
         doc_number_filter: Optional[str] = None,
         limit: int = 8,
     ) -> list[dict[str, Any]]:
-        """Tra cứu thẳng Điều luật trong Neo4j khi câu hỏi nhắc đích danh 'Điều 36'."""
         if not article_nums:
             return []
 
@@ -373,7 +674,19 @@ class Neo4jGraphClient:
             return [dict(r["article"]) for r in records]
 
     def get_article_graph(self, node_id: str) -> Optional[ArticleGraphResponse]:
-        """Xem chi tiết 1 Điều luật và tất cả các cạnh đi/đến trong Neo4j."""
+        """Xem chi tiết 1 Điều luật và tất cả các cạnh đa tầng đi/đến trong Neo4j."""
+        edge_types = [
+            "REFERENCES",
+            "AMENDS",
+            "GUIDES",
+            "REPLACES",
+            "NEXT_ARTICLE",
+            "ELABORATES",
+            "DEFINES_CONCEPT",
+            "USES_CONCEPT",
+            "BELONGS_TO",
+            "IN_DOCUMENT",
+        ]
         with self.driver.session(database=self.database) as session:
             art_rec = session.run(
                 """
@@ -392,14 +705,15 @@ class Neo4jGraphClient:
             out_recs = session.run(
                 """
                 MATCH (a:Article {node_id: $node_id})-[r]->(tgt)
-                WHERE type(r) IN ['REFERENCES', 'AMENDS', 'GUIDES', 'REPLACES', 'BELONGS_TO', 'IN_DOCUMENT']
+                WHERE type(r) IN $edge_types
                 RETURN labels(tgt)[0] AS label,
-                       coalesce(tgt.node_id, tgt.doc_id, '') AS id,
-                       coalesce(tgt.heading, tgt.title, '') AS heading,
+                       coalesce(tgt.node_id, tgt.doc_id, tgt.concept_id, '') AS id,
+                       coalesce(tgt.heading, tgt.title, tgt.term, '') AS heading,
                        coalesce(tgt.doc_number, tgt.number, '') AS doc_number,
                        type(r) AS rel_type
                 """,
                 node_id=node_id,
+                edge_types=edge_types,
             )
             outgoing = [
                 GraphNeighbor(
@@ -416,7 +730,7 @@ class Neo4jGraphClient:
             in_recs = session.run(
                 """
                 MATCH (src)-[r]->(a:Article {node_id: $node_id})
-                WHERE type(r) IN ['REFERENCES', 'AMENDS', 'GUIDES', 'REPLACES']
+                WHERE type(r) IN ['REFERENCES', 'AMENDS', 'GUIDES', 'REPLACES', 'NEXT_ARTICLE', 'ELABORATES']
                 RETURN labels(src)[0] AS label,
                        coalesce(src.node_id, src.doc_id, '') AS id,
                        coalesce(src.heading, src.title, '') AS heading,

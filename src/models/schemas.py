@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 
 
 # ==========================================
-# 1. Legal Document & Graph Schema Models
+# 1. Legal Document & Multi-Layer Graph Models
 # ==========================================
 
 
@@ -26,6 +26,7 @@ class ChapterNode(BaseModel):
     doc_id: str
     chapter_code: str
     title: str
+    summary_text: str = ""
     order: int
 
 
@@ -35,7 +36,24 @@ class SectionNode(BaseModel):
     chapter_id: Optional[str] = None
     section_code: str
     title: str
+    summary_text: str = ""
     order: int
+
+
+class ParentTopicUnit(BaseModel):
+    """Đơn vị ngữ nghĩa tầng Cha (Chương hoặc Mục) được tạo Vector riêng để phục vụ Top-Down Search & Học liên kết liên văn bản."""
+
+    node_id: str
+    qdrant_point_id: str
+    node_label: Literal["Chapter", "Section"]
+    doc_id: str
+    doc_number: str
+    doc_title: str
+    title: str
+    summary_text: str
+    embedding_text: str
+    child_article_ids: list[str] = Field(default_factory=list)
+    status: str = "Đang có hiệu lực"
 
 
 class ArticleNode(BaseModel):
@@ -63,6 +81,7 @@ class ClauseChunk(BaseModel):
     node_id: str = Field(..., description="ID dễ đọc trên Neo4j, VD: 45_2019_QH14:Dieu_36:Khoan_1:Diem_d")
     qdrant_point_id: str = Field(..., description="UUID5 cố định sinh từ node_id để lưu vào Qdrant")
     article_id: str = Field(..., description="Tham chiếu tới ArticleNode.node_id")
+    parent_topic_id: str = Field(default="", description="ID của Mục hoặc Chương cha trực tiếp")
     doc_id: str
     doc_number: str
     doc_title: str
@@ -74,6 +93,43 @@ class ClauseChunk(BaseModel):
     embedding_text: str = Field(..., description="Nội dung kèm Contextual Header phân cấp để đưa vào Embedding")
     status: str = "Đang có hiệu lực"
     order: int = 0
+
+
+class LegalConceptNode(BaseModel):
+    """Node Khái niệm Pháp lý chuẩn trích xuất từ các Điều 'Giải thích từ ngữ'."""
+
+    concept_id: str = Field(..., description="VD: CONCEPT:NGUOI_LAO_DONG")
+    term: str = Field(..., description="Thuật ngữ được định nghĩa, VD: Người lao động")
+    definition: str = Field(..., description="Nội dung giải thích pháp lý của thuật ngữ")
+    defined_in_article_id: str
+    doc_id: str
+    doc_number: str
+    doc_title: str
+
+
+class ConceptRelation(BaseModel):
+    article_id: str
+    concept_id: str
+    relation_type: Literal["DEFINES_CONCEPT", "USES_CONCEPT"]
+
+
+class SequentialArticleEdge(BaseModel):
+    """Cạnh thứ tự lập pháp (:Article)-[:NEXT_ARTICLE]->(:Article) giữa các Điều liền kề cùng Mục/Chương."""
+
+    from_article_id: str
+    to_article_id: str
+    parent_scope_id: str
+
+
+class SemanticGraphEdge(BaseModel):
+    """Cạnh liên kết ngữ nghĩa tự học lúc Ingest giữa các tầng Cha (ALIGNED_TOPIC) và tầng Điều (ELABORATES) liên văn bản."""
+
+    source_id: str
+    source_label: Literal["Chapter", "Section", "Article"]
+    target_id: str
+    target_label: Literal["Chapter", "Section", "Article"]
+    relation_type: Literal["ALIGNED_TOPIC", "ELABORATES"]
+    score: float
 
 
 class GraphRelation(BaseModel):
@@ -89,8 +145,12 @@ class ChunkingResult(BaseModel):
     document: LegalDocumentMetadata
     chapters: list[ChapterNode] = Field(default_factory=list)
     sections: list[SectionNode] = Field(default_factory=list)
+    parent_topics: list[ParentTopicUnit] = Field(default_factory=list)
     articles: list[ArticleNode] = Field(default_factory=list)
     clauses: list[ClauseChunk] = Field(default_factory=list)
+    concepts: list[LegalConceptNode] = Field(default_factory=list)
+    concept_relations: list[ConceptRelation] = Field(default_factory=list)
+    next_article_edges: list[SequentialArticleEdge] = Field(default_factory=list)
     relations: list[GraphRelation] = Field(default_factory=list)
 
 
@@ -117,10 +177,24 @@ class IngestResponse(BaseModel):
     number: str
     chapters_count: int
     sections_count: int
+    parent_topics_count: int = 0
     articles_count: int
     clauses_count: int
+    concepts_count: int = 0
     relations_count: int
+    learned_semantic_edges_count: int = 0
     source_file: str
+
+
+RetrievalSourceType = Literal[
+    "direct_match",
+    "vector_hybrid",
+    "parent_top_down",
+    "sibling_adjacent",
+    "graph_reference",
+    "graph_amendment",
+    "semantic_elaboration",
+]
 
 
 class RetrievedArticleContext(BaseModel):
@@ -134,15 +208,14 @@ class RetrievedArticleContext(BaseModel):
     content: str
     status: str = "Đang có hiệu lực"
     score: float = 0.0
-    retrieval_source: Literal[
-        "direct_match",
-        "vector_hybrid",
-        "graph_reference",
-        "graph_amendment",
-    ] = "vector_hybrid"
+    retrieval_source: RetrievalSourceType = "vector_hybrid"
     referenced_from: list[str] = Field(default_factory=list)
     amended_by: list[str] = Field(default_factory=list)
     guided_by: list[str] = Field(default_factory=list)
+    defined_concepts: list[str] = Field(
+        default_factory=list,
+        description="Định nghĩa thuật ngữ pháp lý liên quan kéo 1-hop từ (:LegalConcept) trên Neo4j",
+    )
     matched_clauses: list[str] = Field(default_factory=list)
 
 
@@ -151,7 +224,7 @@ class SearchRequest(BaseModel):
     doc_number_filter: Optional[str] = Field(default=None, description="Lọc theo số hiệu văn bản (tùy chọn)")
     only_active: bool = Field(default=False, description="Chỉ lấy văn bản đang còn hiệu lực")
     top_k: int = Field(default=5, ge=1, le=20)
-    expand_graph: bool = Field(default=True, description="Mở rộng 1-hop lấy các Điều tham chiếu/sửa đổi từ Neo4j")
+    expand_graph: bool = Field(default=True, description="Mở rộng đồ thị đa tầng Neo4j (Cha/Anh em/Khái niệm/Liên văn bản)")
 
 
 class SearchResponse(BaseModel):

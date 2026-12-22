@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     final_top_k_articles: int = 5
     enable_llm_query_router: bool = True
     reranker_min_score: float = -3.5
+    enable_semantic_cross_linking: bool = True
+    parent_topic_similarity_threshold: float = 0.78
+    article_elaborates_similarity_threshold: float = 0.76
 
     # LLM Generation
     llm_provider: Literal["ollama", "openai_compatible"] = "ollama"

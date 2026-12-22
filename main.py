@@ -72,8 +72,10 @@ def _cmd_ingest(args: argparse.Namespace) -> None:
     for res in results:
         print(
             f" - [{res.number}] {res.title} | "
-            f"{res.chapters_count} Chương, {res.articles_count} Điều, "
-            f"{res.clauses_count} Khoản/Điểm, {res.relations_count} Cạnh Graph"
+            f"{res.chapters_count} Chương, {res.sections_count} Mục ({res.parent_topics_count} Parent Vectors), "
+            f"{res.articles_count} Điều, {res.clauses_count} Khoản/Điểm, "
+            f"{res.concepts_count} Khái niệm, {res.relations_count} Cạnh Cấu trúc/Tham chiếu, "
+            f"{res.learned_semantic_edges_count} Cạnh Ngữ nghĩa tự học"
         )
 
 
@@ -87,8 +89,12 @@ def _cmd_preview_chunks(args: argparse.Namespace) -> None:
     print(f"Doc ID     : {result.document.doc_id}")
     print(f"Loại VB    : {result.document.doc_type}")
     print(f"Hiệu lực   : {result.document.effective_date} ({result.document.expiration_date})")
-    print(f"Thống kê   : {len(result.chapters)} Chương | {len(result.sections)} Mục | "
-          f"{len(result.articles)} Điều | {len(result.clauses)} Child Clauses | {len(result.relations)} Cạnh Graph")
+    print(
+        f"Thống kê   : {len(result.chapters)} Chương | {len(result.sections)} Mục | "
+        f"{len(result.parent_topics)} Parent Topics | {len(result.articles)} Điều | "
+        f"{len(result.clauses)} Child Clauses | {len(result.concepts)} LegalConcepts | "
+        f"{len(result.next_article_edges)} Cạnh NEXT_ARTICLE | {len(result.relations)} Cạnh Tham chiếu"
+    )
 
     if args.output:
         out_path = Path(args.output)
