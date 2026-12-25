@@ -5,7 +5,14 @@ from typing import Any, Optional
 from qdrant_client import QdrantClient, models
 
 from src.core.config import get_settings
-from src.models.schemas import ArticleNode, ClauseChunk, ParentTopicUnit
+from src.models.schemas import (
+    ArticleNode,
+    ClauseChunk,
+    EnterpriseClauseChunk,
+    EnterpriseSectionNode,
+    ParentTopicUnit,
+    TemplateRecord,
+)
 from src.services.chunking_service import make_qdrant_uuid
 
 
@@ -24,6 +31,8 @@ class QdrantVectorClient:
     ):
         settings = get_settings()
         self.collection_name = collection_name or settings.qdrant_collection
+        self.enterprise_collection = settings.qdrant_enterprise_collection
+        self.template_collection = settings.qdrant_template_collection
         self.dense_dim = dense_dim or settings.dense_vector_dim
         self.mode = settings.qdrant_mode
 
@@ -34,7 +43,7 @@ class QdrantVectorClient:
             api_key = settings.qdrant_api_key or None
             self.client = QdrantClient(url=settings.qdrant_url, api_key=api_key)
 
-        self._collection_ready = False
+        self._ready_collections: set[str] = set()
 
     def ping(self) -> bool:
         try:
@@ -43,14 +52,15 @@ class QdrantVectorClient:
         except Exception:
             return False
 
-    def ensure_collection(self) -> None:
-        if self._collection_ready:
+    def ensure_named_collection(self, collection_name: str, index_fields: tuple[str, ...]) -> None:
+        if not hasattr(self, "_ready_collections"):
+            self._ready_collections = set()
+        if collection_name in self._ready_collections:
             return
 
-        exists = self.client.collection_exists(self.collection_name)
-        if not exists:
+        if not self.client.collection_exists(collection_name):
             self.client.create_collection(
-                collection_name=self.collection_name,
+                collection_name=collection_name,
                 vectors_config={
                     "dense": models.VectorParams(
                         size=self.dense_dim,
@@ -63,27 +73,39 @@ class QdrantVectorClient:
                     )
                 },
             )
-
             if self.mode == "server":
-                for field_name in ("level", "doc_number", "doc_id", "article_id", "parent_topic_id", "status"):
+                for field_name in index_fields:
                     try:
                         self.client.create_payload_index(
-                            collection_name=self.collection_name,
+                            collection_name=collection_name,
                             field_name=field_name,
                             field_schema=models.PayloadSchemaType.KEYWORD,
                         )
                     except Exception:
                         pass
 
-        self._collection_ready = True
+        self._ready_collections.add(collection_name)
 
-    def _batch_upsert(self, points: list[models.PointStruct], batch_size: int = 64) -> int:
+    def ensure_collection(self) -> None:
+        self.ensure_named_collection(
+            self.collection_name,
+            ("level", "doc_number", "doc_id", "article_id", "parent_topic_id", "status"),
+        )
+
+    def _batch_upsert(
+        self,
+        points: list[models.PointStruct],
+        batch_size: int = 64,
+        collection_name: Optional[str] = None,
+    ) -> int:
         if not points:
             return 0
-        self.ensure_collection()
+        target_col = collection_name or self.collection_name
+        if target_col == self.collection_name:
+            self.ensure_collection()
         for i in range(0, len(points), batch_size):
             self.client.upsert(
-                collection_name=self.collection_name,
+                collection_name=target_col,
                 points=points[i : i + batch_size],
             )
         return len(points)
@@ -353,6 +375,215 @@ class QdrantVectorClient:
             results.append(payload)
 
         return results
+
+    # ==========================================
+    # Enterprise Documents Collection (Kho 2)
+    # ==========================================
+
+    def upsert_enterprise_data(
+        self,
+        sections: list[EnterpriseSectionNode],
+        section_dense: list[list[float]],
+        section_sparse: list[dict[str, list]],
+        clauses: list[EnterpriseClauseChunk],
+        clause_dense: list[list[float]],
+        clause_sparse: list[dict[str, list]],
+        doc_meta_dict: dict[str, Any],
+    ) -> int:
+        self.ensure_named_collection(
+            self.enterprise_collection,
+            ("level", "doc_id", "doc_code", "category", "department", "section_id", "status"),
+        )
+        points: list[models.PointStruct] = []
+
+        for sec, d_vec, s_vec in zip(sections, section_dense, section_sparse):
+            points.append(
+                models.PointStruct(
+                    id=make_qdrant_uuid(f"ent_sec:{sec.node_id}"),
+                    vector={
+                        "dense": d_vec,
+                        "sparse": models.SparseVector(indices=s_vec["indices"], values=s_vec["values"]),
+                    },
+                    payload={
+                        "level": "enterprise_section",
+                        "section_id": sec.node_id,
+                        "doc_id": sec.doc_id,
+                        "doc_title": doc_meta_dict.get("title", ""),
+                        "doc_code": doc_meta_dict.get("doc_code", ""),
+                        "category": doc_meta_dict.get("category", ""),
+                        "department": doc_meta_dict.get("department", ""),
+                        "section_title": sec.title,
+                        "raw_text": sec.summary_text,
+                        "status": doc_meta_dict.get("status", "Đang có hiệu lực"),
+                    },
+                )
+            )
+
+        for cl, d_vec, s_vec in zip(clauses, clause_dense, clause_sparse):
+            points.append(
+                models.PointStruct(
+                    id=cl.qdrant_point_id,
+                    vector={
+                        "dense": d_vec,
+                        "sparse": models.SparseVector(indices=s_vec["indices"], values=s_vec["values"]),
+                    },
+                    payload={
+                        "level": "enterprise_clause",
+                        "clause_id": cl.node_id,
+                        "section_id": cl.section_id,
+                        "doc_id": cl.doc_id,
+                        "doc_title": cl.doc_title,
+                        "doc_code": cl.doc_code,
+                        "category": cl.category,
+                        "department": cl.department,
+                        "section_title": cl.section_title,
+                        "raw_text": cl.raw_text,
+                        "status": cl.status,
+                    },
+                )
+            )
+
+        return self._batch_upsert(points, collection_name=self.enterprise_collection)
+
+    def hybrid_search_enterprise(
+        self,
+        dense_vector: list[float],
+        sparse_vector: dict[str, list],
+        top_k: int = 16,
+        category_filter: Optional[str] = None,
+        only_active: bool = True,
+    ) -> list[dict[str, Any]]:
+        self.ensure_named_collection(
+            self.enterprise_collection,
+            ("level", "doc_id", "doc_code", "category", "department", "section_id", "status"),
+        )
+        must_conds: list[models.Condition] = []
+        must_not_conds: list[models.Condition] = []
+
+        if category_filter:
+            must_conds.append(
+                models.FieldCondition(key="category", match=models.MatchValue(value=category_filter))
+            )
+        if only_active:
+            must_not_conds.append(
+                models.FieldCondition(key="status", match=models.MatchValue(value="Hết hiệu lực (Đã bị thay thế)"))
+            )
+
+        q_filter = (
+            models.Filter(must=must_conds or None, must_not=must_not_conds or None)
+            if (must_conds or must_not_conds)
+            else None
+        )
+
+        prefetch_limit = max(top_k * 2, 20)
+        prefetches = [
+            models.Prefetch(query=dense_vector, using="dense", limit=prefetch_limit, filter=q_filter)
+        ]
+        if sparse_vector.get("indices"):
+            prefetches.append(
+                models.Prefetch(
+                    query=models.SparseVector(
+                        indices=sparse_vector["indices"],
+                        values=sparse_vector["values"],
+                    ),
+                    using="sparse",
+                    limit=prefetch_limit,
+                    filter=q_filter,
+                )
+            )
+
+        resp = self.client.query_points(
+            collection_name=self.enterprise_collection,
+            prefetch=prefetches,
+            query=models.FusionQuery(fusion=models.Fusion.RRF),
+            limit=top_k,
+            with_payload=True,
+        )
+        results: list[dict[str, Any]] = []
+        for pt in resp.points:
+            payload = dict(pt.payload or {})
+            payload["score"] = float(pt.score)
+            results.append(payload)
+        return results
+
+    def delete_enterprise_doc_vectors(self, doc_id: str) -> None:
+        self.ensure_named_collection(
+            self.enterprise_collection,
+            ("level", "doc_id", "doc_code", "category", "department", "section_id", "status"),
+        )
+        self.client.delete(
+            collection_name=self.enterprise_collection,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
+                )
+            ),
+        )
+
+    # ==========================================
+    # Template Catalog Collection (Kho 3)
+    # ==========================================
+
+    def upsert_template_entry(
+        self,
+        tpl: TemplateRecord,
+        dense_vector: list[float],
+        sparse_vector: dict[str, list],
+    ) -> None:
+        self.ensure_named_collection(self.template_collection, ("template_id", "category"))
+        point = models.PointStruct(
+            id=make_qdrant_uuid(f"template:{tpl.template_id}"),
+            vector={
+                "dense": dense_vector,
+                "sparse": models.SparseVector(indices=sparse_vector["indices"], values=sparse_vector["values"]),
+            },
+            payload={
+                "template_id": tpl.template_id,
+                "name": tpl.name,
+                "category": tpl.category,
+                "description": tpl.description,
+            },
+        )
+        self._batch_upsert([point], collection_name=self.template_collection)
+
+    def search_templates(
+        self,
+        dense_vector: list[float],
+        sparse_vector: dict[str, list],
+        top_k: int = 3,
+    ) -> list[dict[str, Any]]:
+        self.ensure_named_collection(self.template_collection, ("template_id", "category"))
+        prefetches = [models.Prefetch(query=dense_vector, using="dense", limit=max(top_k * 2, 6))]
+        if sparse_vector.get("indices"):
+            prefetches.append(
+                models.Prefetch(
+                    query=models.SparseVector(
+                        indices=sparse_vector["indices"],
+                        values=sparse_vector["values"],
+                    ),
+                    using="sparse",
+                    limit=max(top_k * 2, 6),
+                )
+            )
+        resp = self.client.query_points(
+            collection_name=self.template_collection,
+            prefetch=prefetches,
+            query=models.FusionQuery(fusion=models.Fusion.RRF),
+            limit=top_k,
+            with_payload=True,
+        )
+        return [dict(pt.payload or {}, score=float(pt.score)) for pt in resp.points]
+
+    def delete_template_vector(self, template_id: str) -> None:
+        self.ensure_named_collection(self.template_collection, ("template_id", "category"))
+        self.client.delete(
+            collection_name=self.template_collection,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[models.FieldCondition(key="template_id", match=models.MatchValue(value=template_id))]
+                )
+            ),
+        )
 
 
 @lru_cache

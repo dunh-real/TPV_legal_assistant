@@ -104,6 +104,43 @@ class LegalCrossEncoderReranker:
         rescored.sort(key=lambda x: x.score, reverse=True)
         return rescored[:top_k]
 
+    def rerank_enterprise_contexts(
+        self,
+        query: str,
+        enterprise_contexts: list[dict[str, Any]],
+        top_k: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Chấm điểm lại các Đề mục Doanh nghiệp (Kho 2) bằng chính Cross-Encoder để lọc nhiễu khi dữ liệu lớn."""
+        if not enterprise_contexts:
+            return []
+
+        model = self._get_model()
+        if model is None:
+            ranked = sorted(enterprise_contexts, key=lambda c: float(c.get("score") or 0.0), reverse=True)
+            return ranked[:top_k]
+
+        pairs = [
+            (
+                query,
+                f"[{c.get('doc_title', '')} ({c.get('category', '')}) | {c.get('section_title', '')}]\n"
+                f"{str(c.get('content', ''))[:1500]}",
+            )
+            for c in enterprise_contexts
+        ]
+        raw_scores = model.predict(pairs)
+
+        rescored: list[dict[str, Any]] = []
+        for ctx, s in zip(enterprise_contexts, raw_scores):
+            raw_val = float(s)
+            if raw_val < self.min_score:
+                continue
+            updated = dict(ctx)
+            updated["score"] = round(raw_val, 4)
+            rescored.append(updated)
+
+        rescored.sort(key=lambda x: float(x.get("score") or 0.0), reverse=True)
+        return rescored[:top_k]
+
 
 @lru_cache
 def get_reranker() -> LegalCrossEncoderReranker:

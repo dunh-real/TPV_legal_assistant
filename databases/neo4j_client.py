@@ -9,6 +9,9 @@ from src.models.schemas import (
     ArticleGraphResponse,
     ArticleNode,
     ChunkingResult,
+    EnterpriseClauseChunk,
+    EnterpriseDocMetadata,
+    EnterpriseSectionNode,
     GraphNeighbor,
     SemanticGraphEdge,
 )
@@ -77,8 +80,12 @@ class Neo4jGraphClient:
             "CREATE CONSTRAINT article_node_id IF NOT EXISTS FOR (a:Article) REQUIRE a.node_id IS UNIQUE",
             "CREATE CONSTRAINT clause_node_id IF NOT EXISTS FOR (cl:Clause) REQUIRE cl.node_id IS UNIQUE",
             "CREATE CONSTRAINT legal_concept_id IF NOT EXISTS FOR (lc:LegalConcept) REQUIRE lc.concept_id IS UNIQUE",
+            "CREATE CONSTRAINT enterprise_doc_id IF NOT EXISTS FOR (ed:EnterpriseDoc) REQUIRE ed.doc_id IS UNIQUE",
+            "CREATE CONSTRAINT enterprise_sec_id IF NOT EXISTS FOR (es:EnterpriseSection) REQUIRE es.node_id IS UNIQUE",
+            "CREATE CONSTRAINT enterprise_cl_id IF NOT EXISTS FOR (ec:EnterpriseClause) REQUIRE ec.node_id IS UNIQUE",
             "CREATE INDEX article_num_idx IF NOT EXISTS FOR (a:Article) ON (a.article_num)",
             "CREATE INDEX legal_doc_number_idx IF NOT EXISTS FOR (d:LegalDocument) ON (d.number)",
+            "CREATE INDEX enterprise_doc_code_idx IF NOT EXISTS FOR (ed:EnterpriseDoc) ON (ed.doc_code)",
         ]
         with self.driver.session(database=self.database) as session:
             for q in queries:
@@ -756,6 +763,190 @@ class Neo4jGraphClient:
                 outgoing_relations=outgoing,
                 incoming_relations=incoming,
             )
+
+    # ==========================================
+    # Enterprise Document Graph (Kho 2 - :EnterpriseDoc)
+    # ==========================================
+
+    def upsert_enterprise_document(
+        self,
+        doc: EnterpriseDocMetadata,
+        sections: list[EnterpriseSectionNode],
+        clauses: list[EnterpriseClauseChunk],
+    ) -> None:
+        """Ghi cây phân cấp Tài liệu Doanh nghiệp & cạnh SUPERSEDES/AMENDS vào Neo4j."""
+        self.init_schema()
+        with self.driver.session(database=self.database) as session:
+            session.run(
+                """
+                MERGE (ed:EnterpriseDoc {doc_id: $doc_id})
+                SET ed.title = $title,
+                    ed.doc_code = $doc_code,
+                    ed.category = $category,
+                    ed.department = $department,
+                    ed.version = $version,
+                    ed.effective_date = $effective_date,
+                    ed.status = $status,
+                    ed.is_stub = false
+                """,
+                doc_id=doc.doc_id,
+                title=doc.title,
+                doc_code=doc.doc_code,
+                category=doc.category,
+                department=doc.department,
+                version=doc.version,
+                effective_date=doc.effective_date,
+                status=doc.status,
+            )
+
+            if sections:
+                session.run(
+                    """
+                    UNWIND $sections AS sec
+                    MERGE (es:EnterpriseSection {node_id: sec.node_id})
+                    SET es.doc_id = sec.doc_id,
+                        es.title = sec.title,
+                        es.summary_text = sec.summary_text,
+                        es.full_text = sec.full_text,
+                        es.order = sec.order
+                    WITH es, sec
+                    MATCH (ed:EnterpriseDoc {doc_id: sec.doc_id})
+                    MERGE (es)-[:BELONGS_TO]->(ed)
+                    """,
+                    sections=[s.model_dump() for s in sections],
+                )
+
+                # Nối cạnh thứ tự [:NEXT_SECTION] giữa các đề mục liền kề cùng tài liệu
+                if len(sections) > 1:
+                    next_edges = [
+                        {"from_id": sections[i].node_id, "to_id": sections[i + 1].node_id}
+                        for i in range(len(sections) - 1)
+                    ]
+                    session.run(
+                        """
+                        UNWIND $edges AS e
+                        MATCH (s1:EnterpriseSection {node_id: e.from_id})
+                        MATCH (s2:EnterpriseSection {node_id: e.to_id})
+                        MERGE (s1)-[:NEXT_SECTION]->(s2)
+                        """,
+                        edges=next_edges,
+                    )
+
+            if clauses:
+                session.run(
+                    """
+                    UNWIND $clauses AS cl
+                    MERGE (ec:EnterpriseClause {node_id: cl.node_id})
+                    SET ec.qdrant_point_id = cl.qdrant_point_id,
+                        ec.section_id = cl.section_id,
+                        ec.doc_id = cl.doc_id,
+                        ec.raw_text = cl.raw_text,
+                        ec.status = cl.status,
+                        ec.order = cl.order
+                    WITH ec, cl
+                    MATCH (es:EnterpriseSection {node_id: cl.section_id})
+                    MERGE (ec)-[:PART_OF]->(es)
+                    """,
+                    clauses=[c.model_dump() for c in clauses],
+                )
+
+            for old_id in doc.supersedes_doc_ids:
+                session.run(
+                    """
+                    MATCH (new_doc:EnterpriseDoc {doc_id: $new_id})
+                    MERGE (old_doc:EnterpriseDoc {doc_id: $old_id})
+                    ON CREATE SET old_doc.is_stub = true
+                    MERGE (new_doc)-[:SUPERSEDES]->(old_doc)
+                    SET old_doc.status = 'Hết hiệu lực (Đã bị thay thế)'
+                    """,
+                    new_id=doc.doc_id,
+                    old_id=old_id,
+                )
+
+            for target_id in doc.amends_doc_ids:
+                session.run(
+                    """
+                    MATCH (new_doc:EnterpriseDoc {doc_id: $new_id})
+                    MERGE (old_doc:EnterpriseDoc {doc_id: $target_id})
+                    ON CREATE SET old_doc.is_stub = true
+                    MERGE (new_doc)-[:AMENDS]->(old_doc)
+                    """,
+                    new_id=doc.doc_id,
+                    target_id=target_id,
+                )
+
+    def fetch_enterprise_hierarchical_context(
+        self,
+        section_ids: list[str],
+    ) -> list[dict[str, Any]]:
+        """
+        Kéo toàn văn Đề mục cha (:EnterpriseSection) kèm trạng thái sửa đổi/thay thế
+        và Đề mục liền kề [:NEXT_SECTION] từ Neo4j.
+        """
+        if not section_ids:
+            return []
+
+        with self.driver.session(database=self.database) as session:
+            recs = session.run(
+                """
+                UNWIND $section_ids AS sid
+                MATCH (es:EnterpriseSection {node_id: sid})-[:BELONGS_TO]->(ed:EnterpriseDoc)
+                WHERE coalesce(ed.is_stub, false) = false
+                OPTIONAL MATCH (newer:EnterpriseDoc)-[rel:SUPERSEDES|AMENDS]->(ed)
+                WHERE coalesce(newer.is_stub, false) = false
+                RETURN es AS section,
+                       ed AS doc,
+                       collect(DISTINCT CASE WHEN type(rel) = 'SUPERSEDES'
+                           THEN newer.title + ' (v' + newer.version + ')' END) AS superseded_by,
+                       collect(DISTINCT CASE WHEN type(rel) = 'AMENDS'
+                           THEN newer.title + ' (v' + newer.version + ')' END) AS amended_by
+                """,
+                section_ids=section_ids,
+            )
+            results: list[dict[str, Any]] = []
+            for r in recs:
+                results.append(
+                    {
+                        "section": dict(r["section"]),
+                        "doc": dict(r["doc"]),
+                        "superseded_by": [x for x in r["superseded_by"] if x],
+                        "amended_by": [x for x in r["amended_by"] if x],
+                    }
+                )
+            return results
+
+    def delete_enterprise_document(self, doc_id: str) -> None:
+        with self.driver.session(database=self.database) as session:
+            session.run(
+                """
+                MATCH (ed:EnterpriseDoc {doc_id: $doc_id})
+                OPTIONAL MATCH (es:EnterpriseSection)-[:BELONGS_TO]->(ed)
+                OPTIONAL MATCH (ec:EnterpriseClause)-[:PART_OF]->(es)
+                DETACH DELETE ec, es, ed
+                """,
+                doc_id=doc_id,
+            )
+
+    def list_documents(self) -> list[dict[str, Any]]:
+        """Liệt kê tất cả Văn bản Pháp luật đã nạp trong Neo4j."""
+        with self.driver.session(database=self.database) as session:
+            recs = session.run(
+                """
+                MATCH (d:LegalDocument)
+                WHERE coalesce(d.is_stub, false) = false
+                OPTIONAL MATCH (a:Article)-[:IN_DOCUMENT]->(d)
+                WHERE coalesce(a.is_stub, false) = false
+                RETURN d.doc_id AS doc_id,
+                       d.title AS title,
+                       d.number AS number,
+                       d.doc_type AS doc_type,
+                       d.effective_date AS effective_date,
+                       d.expiration_date AS status,
+                       count(DISTINCT a) AS articles_count
+                ORDER BY d.title ASC
+                """
+            )
+            return [dict(r) for r in recs]
 
 
 @lru_cache

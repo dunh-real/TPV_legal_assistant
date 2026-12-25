@@ -9,7 +9,16 @@ from src.core.config import get_settings
 from src.models.schemas import ChatMessage
 from src.services.rewrite_service import DOC_NUMBER_REGEX
 
-QueryIntent = Literal["legal_query", "chitchat", "clarification_needed", "out_of_domain"]
+QueryIntent = Literal[
+    "legal_query",
+    "enterprise_query",
+    "hybrid_legal_enterprise",
+    "general_knowledge",
+    "draft_from_template",
+    "chitchat",
+    "clarification_needed",
+    "out_of_domain",
+]
 
 QUERY_ARTICLE_RE = re.compile(
     r"(?:các\s+điều|điều)\s+(\d+[a-zđ]?(?:\s*,\s*\d+[a-zđ]?)*(?:\s+(?:và|hoặc)\s+\d+[a-zđ]?)?)",
@@ -22,27 +31,34 @@ FOLLOWUP_PRONOUN_RE = re.compile(
     re.IGNORECASE,
 )
 
-ROUTER_SYSTEM_PROMPT = """Bạn là bộ điều phối ngữ nghĩa (Semantic Query Router & Rewriter) của hệ thống Trợ lý Pháp lý Việt Nam.
-Nhiệm vụ của bạn là đọc lịch sử hội thoại gần nhất và tin nhắn MỚI NHẤT của người dùng, sau đó trả về DUY NHẤT một JSON object hợp lệ (không giải thích thêm) theo cấu trúc:
+ROUTER_SYSTEM_PROMPT = """Bạn là bộ lập kế hoạch truy vấn (Dynamic Query Planner) của hệ thống Trợ lý Pháp lý & Doanh nghiệp.
+Hệ thống hiện có đúng 2 công cụ tra cứu dữ liệu:
+1. "search_vietnamese_law": Tra cứu Kho 1 (Văn bản Pháp luật Việt Nam: Bộ luật, Luật, Nghị định, Thông tư).
+2. "search_enterprise_docs": Tra cứu Kho 2 (Tài liệu Nội bộ Doanh nghiệp dựa trên danh mục tài liệu thực tế đang có).
+
+Dựa vào [DANH MỤC TÀI LIỆU HIỆN CÓ], [LỊCH SỬ HỘI THOẠI] và [TIN NHẮN MỚI NHẤT], hãy tự quyết định xem:
+- Có cần tra cứu dữ liệu hay không?
+- Nếu cần, gọi công cụ nào (chỉ Kho 1, chỉ Kho 2, hay gọi ĐỒNG THỜI cả 2)?
+- Và viết câu "query" tối ưu nhất cho từng công cụ được chọn.
+
+Trả về DUY NHẤT một JSON object hợp lệ:
 {
-  "intent": "legal_query" | "chitchat" | "clarification_needed" | "out_of_domain",
-  "standalone_query": "<câu truy vấn pháp lý độc lập để tìm kiếm, hoặc chuỗi rỗng>",
-  "direct_reply": "<câu phản hồi trực tiếp nếu không cần tìm kiếm luật, hoặc chuỗi rỗng>"
+  "intent": "chitchat" | "clarification_needed" | "general_knowledge" | "legal_query" | "enterprise_query" | "hybrid_legal_enterprise",
+  "direct_reply": "<chỉ điền câu trả lời ngắn gọn nếu là chitchat hoặc clarification_needed, ngược lại để chuỗi rỗng>",
+  "tool_calls": [
+    {
+      "tool": "search_vietnamese_law" | "search_enterprise_docs",
+      "query": "<câu truy vấn độc lập tối ưu cho kho này>"
+    }
+  ]
 }
 
-Quy tắc phân loại theo ngữ nghĩa (xét đúng ý định của TIN NHẮN MỚI NHẤT, không bị cuốn theo chủ đề cũ nếu người dùng đã chuyển sang xã giao):
-1. "chitchat": Tin nhắn mang tính giao tiếp xã giao (chào hỏi, cảm ơn, tạm biệt, khen/chê, hỏi thăm trợ lý là ai hoặc giúp được gì...) mà KHÔNG đặt câu hỏi pháp lý mới, kể cả khi các lượt trước vừa bàn về luật.
-   - Đặt "standalone_query": ""
-   - Đặt "direct_reply": Câu trả lời tiếng Việt lịch sự, tự nhiên, ngắn gọn (1-2 câu) với vai trò Trợ lý Pháp lý và sẵn sàng lắng nghe câu hỏi pháp luật tiếp theo.
-2. "out_of_domain": Câu hỏi rõ ràng nằm ngoài lĩnh vực pháp luật, quy định nhà nước, quyền/nghĩa vụ, thủ tục hành chính.
-   - Đặt "standalone_query": ""
-   - Đặt "direct_reply": Câu trả lời lịch sự nêu rõ bạn là Trợ lý chuyên về Pháp luật Việt Nam nên chỉ hỗ trợ các vấn đề pháp lý.
-3. "clarification_needed": Tin nhắn quá mơ hồ, bỏ lửng, không rõ người dùng đang muốn hỏi quy định hay tình huống pháp lý nào (và không phải câu hỏi nối tiếp hợp lý của lượt trước).
-   - Đặt "standalone_query": ""
-   - Đặt "direct_reply": Câu hỏi lại ngắn gọn, lịch sự để người dùng mô tả rõ hơn tình huống hoặc vấn đề pháp lý cần tra cứu.
-4. "legal_query": Người dùng hỏi quy định pháp luật, tình huống pháp lý, mức phạt, thủ tục, quyền/nghĩa vụ, HOẶC đặt câu hỏi nối tiếp khai thác sâu thêm tình huống pháp lý ở lượt trước.
-   - Đặt "standalone_query": Viết lại tin nhắn mới thành một câu truy vấn tiếng Việt đầy đủ chủ ngữ và bối cảnh pháp lý (nếu là câu hỏi mới độc lập thì giữ sát ý gốc; nếu là câu hỏi nối tiếp dùng đại từ thay thế thì bổ sung ngữ cảnh pháp lý từ lượt trước).
-   - Đặt "direct_reply": "" """
+Nguyên tắc quyết định:
+- Nếu là chào hỏi xã giao ("chitchat") hoặc câu hỏi quá mơ hồ ("clarification_needed"): để "tool_calls": [] và điền "direct_reply".
+- Nếu là câu hỏi kiến thức phổ thông, kỹ năng chung không cần tra cứu tài liệu nào ("general_knowledge"): để "tool_calls": [] và "direct_reply": "".
+- Nếu chỉ cần tra cứu Pháp luật ("legal_query"): "tool_calls" chỉ chứa 1 lệnh "search_vietnamese_law".
+- Nếu chỉ cần tra cứu Tài liệu Doanh nghiệp ("enterprise_query"): "tool_calls" chỉ chứa 1 lệnh "search_enterprise_docs".
+- Nếu cần đối chiếu cả Luật lẫn Tài liệu Doanh nghiệp hoặc câu hỏi liên quan đến cả hai ("hybrid_legal_enterprise"): "tool_calls" chứa cả 2 lệnh với query phù hợp cho từng kho."""
 
 
 def strip_reasoning_trace(text: str) -> str:
@@ -82,6 +98,12 @@ def extract_json_object(raw_text: str) -> Optional[dict]:
 
 
 @dataclass
+class PlannedToolCall:
+    tool: Literal["search_vietnamese_law", "search_enterprise_docs"]
+    query: str
+
+
+@dataclass
 class AnalyzedQuery:
     original_query: str
     standalone_query: str
@@ -90,10 +112,16 @@ class AnalyzedQuery:
     effective_doc_filter: Optional[str]
     intent: QueryIntent = "legal_query"
     direct_reply: str = ""
+    tool_calls: Optional[list[PlannedToolCall]] = None
 
     @property
     def needs_retrieval(self) -> bool:
-        return self.intent == "legal_query" and bool(self.standalone_query.strip())
+        if self.tool_calls is not None:
+            return len(self.tool_calls) > 0
+        return (
+            self.intent in {"legal_query", "enterprise_query", "hybrid_legal_enterprise"}
+            and bool(self.standalone_query.strip())
+        )
 
 
 class LegalQueryProcessor:
@@ -204,14 +232,24 @@ class LegalQueryProcessor:
                 raw_resp = self._call_router_llm(messages)
                 parsed = extract_json_object(raw_resp)
                 if parsed:
+                    valid_intents = {
+                        "legal_query",
+                        "enterprise_query",
+                        "hybrid_legal_enterprise",
+                        "general_knowledge",
+                        "draft_from_template",
+                        "chitchat",
+                        "clarification_needed",
+                        "out_of_domain",
+                    }
                     intent_val = str(parsed.get("intent") or "legal_query").strip().lower()
-                    if intent_val not in {"legal_query", "chitchat", "clarification_needed", "out_of_domain"}:
+                    if intent_val not in valid_intents:
                         intent_val = "legal_query"
                     standalone = str(parsed.get("standalone_query") or "").strip()
                     direct_reply = strip_reasoning_trace(str(parsed.get("direct_reply") or ""))
 
-                    if intent_val == "legal_query":
-                        return "legal_query", (standalone or clean_q), ""
+                    if intent_val in {"legal_query", "enterprise_query", "hybrid_legal_enterprise", "general_knowledge", "draft_from_template"}:
+                        return intent_val, (standalone or clean_q), ""  # type: ignore[return-value]
                     if direct_reply:
                         return intent_val, "", direct_reply  # type: ignore[return-value]
             except Exception:
@@ -241,10 +279,10 @@ class LegalQueryProcessor:
             # Dùng cho endpoint /api/v1/search tra cứu trực tiếp không cần gọi LLM Router
             intent, standalone, direct_reply = "legal_query", question.strip(), ""
 
-        if intent != "legal_query":
+        if intent not in {"legal_query", "enterprise_query", "hybrid_legal_enterprise"}:
             return AnalyzedQuery(
                 original_query=question.strip(),
-                standalone_query="",
+                standalone_query=standalone,
                 detected_articles=[],
                 detected_doc_numbers=[],
                 effective_doc_filter=None,
@@ -265,4 +303,116 @@ class LegalQueryProcessor:
             effective_doc_filter=effective_filter,
             intent="legal_query",
             direct_reply="",
+        )
+
+    def plan_retrieval(
+        self,
+        question: str,
+        history: Optional[list[ChatMessage]] = None,
+        legal_catalog_summary: str = "",
+        enterprise_catalog_summary: str = "",
+        explicit_doc_filter: Optional[str] = None,
+    ) -> AnalyzedQuery:
+        """
+        Để chính LLM tự quyết định: không tra cứu, tra cứu Kho 1, tra cứu Kho 2, hay cả 2 kho
+        dựa trên danh mục tài liệu thực tế đang có (không hard-code từ khóa).
+        """
+        clean_q = question.strip()
+        if not clean_q:
+            return AnalyzedQuery(
+                original_query="",
+                standalone_query="",
+                detected_articles=[],
+                detected_doc_numbers=[],
+                effective_doc_filter=None,
+                intent="clarification_needed",
+                direct_reply="Xin chào! Bạn vui lòng nhập câu hỏi cần tra cứu nhé.",
+                tool_calls=[],
+            )
+
+        if self.enable_llm_router:
+            history_lines = [
+                f"- {'Người dùng' if m.role == 'user' else 'Trợ lý'}: {m.content.strip()[:280]}"
+                for m in (history or [])[-4:]
+                if m.content.strip()
+            ]
+            history_block = "\n".join(history_lines) if history_lines else "(Chưa có lịch sử)"
+            catalog_block = (
+                f"- Kho 1 (Pháp luật Việt Nam): {legal_catalog_summary or 'Các văn bản pháp luật hiện hành'}\n"
+                f"- Kho 2 (Tài liệu Doanh nghiệp): {enterprise_catalog_summary or 'Chưa có tài liệu doanh nghiệp'}"
+            )
+            planner_user = (
+                f"[DANH MỤC TÀI LIỆU HIỆN CÓ]\n{catalog_block}\n\n"
+                f"[LỊCH SỬ HỘI THOẠI GẦN ĐÂY]\n{history_block}\n\n"
+                f"[TIN NHẮN MỚI NHẤT CỦA NGƯỜI DÙNG]\n{clean_q}"
+            )
+            messages = [
+                {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
+                {"role": "user", "content": planner_user},
+            ]
+            try:
+                raw_resp = self._call_router_llm(messages)
+                parsed = extract_json_object(raw_resp)
+                if parsed:
+                    intent_val = str(parsed.get("intent") or "general_knowledge").strip().lower()
+                    direct_reply = strip_reasoning_trace(str(parsed.get("direct_reply") or ""))
+                    raw_calls = parsed.get("tool_calls") or []
+                    planned_calls: list[PlannedToolCall] = []
+
+                    if isinstance(raw_calls, list):
+                        for tc in raw_calls:
+                            if not isinstance(tc, dict):
+                                continue
+                            t_name = str(tc.get("tool") or "").strip()
+                            t_query = str(tc.get("query") or clean_q).strip()
+                            if t_name in {"search_vietnamese_law", "search_enterprise_docs"} and t_query:
+                                planned_calls.append(PlannedToolCall(tool=t_name, query=t_query))  # type: ignore[arg-type]
+
+                    # Tương thích nếu model chỉ trả intent mà quên tool_calls
+                    if not planned_calls:
+                        if intent_val == "legal_query":
+                            planned_calls = [PlannedToolCall(tool="search_vietnamese_law", query=clean_q)]
+                        elif intent_val == "enterprise_query":
+                            planned_calls = [PlannedToolCall(tool="search_enterprise_docs", query=clean_q)]
+                        elif intent_val == "hybrid_legal_enterprise":
+                            planned_calls = [
+                                PlannedToolCall(tool="search_vietnamese_law", query=clean_q),
+                                PlannedToolCall(tool="search_enterprise_docs", query=clean_q),
+                            ]
+
+                    combined_query = " | ".join(tc.query for tc in planned_calls) if planned_calls else clean_q
+                    articles, doc_numbers = self.extract_entities(combined_query)
+                    eff_filter = explicit_doc_filter.strip().upper() if explicit_doc_filter else (
+                        doc_numbers[0] if len(doc_numbers) == 1 else None
+                    )
+                    return AnalyzedQuery(
+                        original_query=clean_q,
+                        standalone_query=combined_query,
+                        detected_articles=articles,
+                        detected_doc_numbers=doc_numbers,
+                        effective_doc_filter=eff_filter,
+                        intent=intent_val,  # type: ignore[arg-type]
+                        direct_reply=direct_reply,
+                        tool_calls=planned_calls,
+                    )
+            except Exception:
+                pass
+
+        # Fallback nếu tắt LLM Router: mặc định cho phép tra cứu cả 2 kho song song
+        articles, doc_numbers = self.extract_entities(clean_q)
+        eff_filter = explicit_doc_filter.strip().upper() if explicit_doc_filter else (
+            doc_numbers[0] if len(doc_numbers) == 1 else None
+        )
+        return AnalyzedQuery(
+            original_query=clean_q,
+            standalone_query=clean_q,
+            detected_articles=articles,
+            detected_doc_numbers=doc_numbers,
+            effective_doc_filter=eff_filter,
+            intent="hybrid_legal_enterprise",
+            direct_reply="",
+            tool_calls=[
+                PlannedToolCall(tool="search_vietnamese_law", query=clean_q),
+                PlannedToolCall(tool="search_enterprise_docs", query=clean_q),
+            ],
         )

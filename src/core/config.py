@@ -22,6 +22,15 @@ class Settings(BaseSettings):
     qdrant_api_key: str = ""
     qdrant_local_path: str = "./databases/qdrant_data"
     qdrant_collection: str = "vietnamese_legal_clauses"
+    qdrant_enterprise_collection: str = "enterprise_documents"
+    qdrant_template_collection: str = "template_catalog"
+
+    # PostgreSQL (Metadata: Enterprise Docs, Templates, Review History, Style Profiles)
+    postgres_dsn: str = "postgresql://aipm:aipm@localhost:5432/tpv_legal_assistant"
+
+    # Storage Paths & External Rules
+    storage_dir: str = "./storage"
+    rules_dir: str = "./config/rules"
 
     # Neo4j
     neo4j_uri: str = "bolt://localhost:7687"

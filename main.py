@@ -6,24 +6,30 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from databases.neo4j_client import get_neo4j_client
+from databases.postgres_client import get_postgres_client
 from src.api.routes import router
 from src.core.config import get_settings
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
     get_neo4j_client().close()
+    get_postgres_client().close()
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title=settings.app_name,
-        version="0.2.0",
-        description="Hệ thống Trợ lý Pháp lý Tiếng Việt GraphRAG (Qdrant Hybrid Search + Neo4j Legal Graph)",
+        version="0.3.0",
+        description="Hệ thống Trợ lý Pháp lý & Tài liệu Doanh nghiệp (Enterprise GraphRAG + Document Audit + Template Drafting)",
         lifespan=lifespan,
     )
     app.add_middleware(
@@ -34,6 +40,14 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(router)
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+        @app.get("/", include_in_schema=False)
+        def serve_ui():
+            return FileResponse(STATIC_DIR / "index.html")
+
     return app
 
 

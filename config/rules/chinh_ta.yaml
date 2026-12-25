@@ -1,0 +1,52 @@
+# Cấu hình Rule Cơ học mặt chữ (Mechanical Spell & Punctuation Checker)
+# Bỏ qua toàn bộ khối bảng (block.kind == "table").
+
+co_hoc:
+  ignore_block_kinds:
+    - table
+  rules:
+    thua_dau_cach:
+      enabled: true
+      type: spacing
+      severity: warning
+      suggest: " "
+      description: "Có từ 2 dấu cách hoặc tab trở lên nằm giữa 2 ký tự không phải khoảng trắng."
+    cach_truoc_dau_cau:
+      enabled: true
+      type: punctuation
+      severity: warning
+      suggest: ""
+      description: "Có dấu cách/tab đứng ngay trước , ; : ! ? hoặc . (loại trừ dấu ba chấm ...)."
+    thieu_cach_sau_dau_cau:
+      enabled: true
+      type: punctuation
+      severity: warning
+      description: "Thiếu dấu cách sau dấu , hoặc ; khi ký tự ngay sau đó là chữ cái (giữ nguyên số thập phân như 1,5)."
+    lap_tu:
+      enabled: true
+      type: duplicate
+      severity: warning
+      cho_phep:
+        - luôn
+        - dần
+        - thường
+        - ngày
+        - đêm
+        - đều
+        - mãi
+        - rất
+        - nhanh
+        - khe
+        - nhè
+        - xa
+      description: "Một từ lặp lại 2 lần liên tiếp (kể cả xuống dòng ở giữa), trừ danh sách từ láy cho phép."
+    ngoac_khong_dong:
+      enabled: true
+      type: punctuation
+      severity: warning
+      description: "Ngoặc đơn ( mở nhưng không đóng, hoặc ) đóng khi chưa mở (loại trừ ký hiệu đánh số như a), b), 12))."
+    placeholder_chua_dien:
+      enabled: true
+      type: placeholder
+      severity: warning
+      description: "Phát hiện biến mẫu hoặc chỗ trống chưa điền ({{...}}, ........, ____, [Điền...], XXX)."

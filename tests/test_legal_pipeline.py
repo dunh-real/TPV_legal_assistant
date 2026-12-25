@@ -19,7 +19,7 @@ from src.services.chunking_service import ChunkingService
 from src.services.embedding_service import VietnameseBM25SparseEmbedding
 
 
-SAMPLE_LAW_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "bo_luat_lao_dong_mau.txt"
+SAMPLE_LAW_PATH = Path(__file__).resolve().parent / "fixtures" / "bo_luat_lao_dong_mau.txt"
 
 
 def test_rewrite_and_structure_chunking_on_sample_law():

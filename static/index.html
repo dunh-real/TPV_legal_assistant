@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TPV Legal Assistant — Trợ lý Pháp lý GraphRAG</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Merriweather:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261224e" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v18" />
+            <path d="M5 7h14" />
+            <path d="M6 7l-3 6a3 3 0 0 0 6 0L6 7z" />
+            <path d="M18 7l-3 6a3 3 0 0 0 6 0l-3-6z" />
+            <path d="M8 21h8" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">TPV Legal</div>
+          <div class="brand-sub">GraphRAG Assistant</div>
+        </div>
+      </div>
+
+      <nav class="nav-menu" aria-label="Chức năng chính">
+        <button class="nav-item active" data-tab="chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Tư vấn Đa nguồn</span>
+        </button>
+        <button class="nav-item" data-tab="review">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <span>Rà soát Tài liệu</span>
+        </button>
+        <button class="nav-item" data-tab="draft">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          <span>Soạn văn bản</span>
+        </button>
+        <button class="nav-item" data-tab="enterprise">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+          <span>Kho DN &amp; Template</span>
+        </button>
+        <button class="nav-item" data-tab="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>Tra cứu Điều luật</span>
+        </button>
+        <button class="nav-item" data-tab="graph">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M10.7 7.2 6.3 16.8M13.3 7.2l4.4 9.6M7.5 19h9"/></svg>
+          <span>Đồ thị Pháp lý</span>
+        </button>
+        <button class="nav-item" data-tab="ingest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/></svg>
+          <span>Nạp Văn bản Luật</span>
+        </button>
+      </nav>
+
+      <!-- Chat Sessions Control -->
+      <div class="chat-sessions-panel">
+        <div class="chat-sessions-header">
+          <span>Đoạn chat</span>
+          <button type="button" class="btn-new-session" id="newSessionBtn" title="Tạo đoạn chat mới">+ Mới</button>
+        </div>
+        <div class="chat-session-list" id="chatSessionList">
+          <div class="session-empty">Chưa có lịch sử chat</div>
+        </div>
+      </div>
+
+      <div class="sidebar-spacer"></div>
+
+      <!-- System Health Panel -->
+      <div class="health-card">
+        <div class="health-header">
+          <span class="health-title">Trạng thái Hệ thống</span>
+          <button class="icon-btn" id="refreshHealthBtn" title="Làm mới trạng thái">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+        </div>
+        <div class="health-rows" id="healthRows">
+          <div class="health-row"><span class="dot loading"></span><span>Đang kiểm tra...</span></div>
+        </div>
+        <div class="health-meta" id="healthMeta"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <a href="/docs" target="_blank" rel="noopener">Swagger API Docs ↗</a>
+      </div>
+    </aside>
+
+    <!-- Mobile Top Bar -->
+    <header class="mobile-header">
+      <button class="icon-btn" id="menuToggleBtn" aria-label="Mở menu">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
+      </button>
+      <span class="mobile-title">TPV Legal Assistant</span>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-area">
+      <!-- ==================== TAB 1: CHAT ==================== -->
+      <section class="tab-panel active" id="tab-chat">
+        <div class="panel-header">
+          <div>
+            <h1>Tư vấn Pháp lý Thông minh</h1>
+            <p class="subtitle">Hỏi đáp có trích dẫn điều khoản từ Hybrid Search (Qdrant) &amp; Đồ thị Pháp lý (Neo4j 1-hop)</p>
+          </div>
+          <div class="header-controls">
+            <select id="chatKnowledgeScope" class="select-sm" title="Phạm vi tri thức">
+              <option value="auto" selected>Nguồn: Tự động (AI Router)</option>
+              <option value="legal">Chỉ Kho Pháp luật</option>
+              <option value="enterprise">Chỉ Kho Tài liệu DN</option>
+              <option value="general">Kiến thức chung</option>
+            </select>
+            <input type="text" id="chatDocFilter" class="input-sm" placeholder="Lọc số hiệu (VD: 45/2019/QH14)" />
+            <label class="select-wrap" title="Số điều luật tối đa đưa vào ngữ cảnh">
+              <span>Top-K</span>
+              <select id="chatTopK" class="select-sm">
+                <option value="3">3</option>
+                <option value="5" selected>5</option>
+                <option value="8">8</option>
+                <option value="10">10</option>
+              </select>
+            </label>
+            <label class="toggle-wrap" title="Truyền câu trả lời theo thời gian thực (SSE)">
+              <input type="checkbox" id="chatStreamToggle" checked />
+              <span>Stream</span>
+            </label>
+            <button class="btn btn-ghost btn-sm" id="clearChatBtn">Làm mới</button>
+            <button class="btn btn-ghost btn-sm" id="deleteCurrentSessionBtn" style="color:var(--crimson);" title="Xóa đoạn chat hiện tại khỏi lịch sử">🗑️ Xóa đoạn chat</button>
+          </div>
+        </div>
+
+        <div class="chat-container">
+          <div class="chat-messages" id="chatMessages">
+            <div class="chat-welcome" id="chatWelcome">
+              <div class="welcome-badge">Trợ lý Pháp lý Việt Nam · GraphRAG</div>
+              <h2>Bạn cần tra cứu quy định pháp luật nào hôm nay?</h2>
+              <p>Hệ thống tự động nhận diện Điều/Khoản, kết hợp tìm kiếm ngữ nghĩa + từ khóa BM25 và mở rộng các Điều luật được dẫn chiếu trên Neo4j.</p>
+              <div class="prompt-grid">
+                <button class="prompt-card" data-prompt="Người lao động muốn đơn phương chấm dứt hợp đồng lao động không xác định thời hạn thì phải báo trước bao nhiêu ngày?">
+                  <span class="prompt-tag">Điều 35 · BLLĐ</span>
+                  <span class="prompt-text">Người lao động đơn phương chấm dứt HĐLĐ không xác định thời hạn phải báo trước bao lâu?</span>
+                </button>
+                <button class="prompt-card" data-prompt="Người lao động tự ý bỏ việc 5 ngày làm việc liên tục không có lý do chính đáng thì công ty có quyền đơn phương chấm dứt hợp đồng không và có phải báo trước không?">
+                  <span class="prompt-tag">Điều 36 · BLLĐ</span>
+                  <span class="prompt-text">Tự ý bỏ việc 5 ngày liên tục không lý do, công ty có quyền sa thải / đơn phương chấm dứt không?</span>
+                </button>
+                <button class="prompt-card" data-prompt="Nếu công ty đơn phương chấm dứt hợp đồng lao động trái pháp luật thì phải bồi thường và chịu những nghĩa vụ gì?">
+                  <span class="prompt-tag">Điều 39 &amp; 40 · Graph</span>
+                  <span class="prompt-text">Công ty đơn phương chấm dứt HĐLĐ trái pháp luật phải bồi thường những gì?</span>
+                </button>
+                <button class="prompt-card" data-prompt="Bộ luật Lao động 45/2019/QH14 có hiệu lực từ ngày nào và thay thế văn bản nào?">
+                  <span class="prompt-tag">Điều 220 · Hiệu lực</span>
+                  <span class="prompt-text">Bộ luật Lao động 45/2019/QH14 có hiệu lực từ khi nào và thay thế văn bản nào?</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <form class="chat-composer" id="chatForm">
+            <textarea
+              id="chatInput"
+              rows="1"
+              placeholder="Nhập câu hỏi pháp lý của bạn... (Enter để gửi, Shift+Enter xuống dòng)"
+              required
+            ></textarea>
+            <button type="submit" class="btn btn-primary" id="chatSendBtn">
+              <span>Gửi</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: HYBRID SEARCH ==================== -->
+      <section class="tab-panel" id="tab-search">
+        <div class="panel-header">
+          <div>
+            <h1>Tra cứu Điều luật (Hybrid Search + Graph)</h1>
+            <p class="subtitle">Kiểm thử truy xuất Dense + Sparse BM25 RRF, Cross-Encoder Reranker và mở rộng 1-hop Neo4j</p>
+          </div>
+        </div>
+
+        <form class="search-bar-card" id="searchForm">
+          <div class="search-row-main">
+            <input
+              type="text"
+              id="searchQuery"
+              class="input-lg"
+              placeholder="VD: Điều 36 đơn phương chấm dứt hợp đồng lao động, hoặc nhập từ khóa pháp lý..."
+              required
+            />
+            <button type="submit" class="btn btn-primary" id="searchBtn">Tra cứu</button>
+          </div>
+          <div class="search-filters">
+            <input type="text" id="searchDocFilter" class="input-sm" placeholder="Số hiệu VB (VD: 45/2019/QH14)" />
+            <label class="select-wrap">
+              <span>Top-K</span>
+              <select id="searchTopK" class="select-sm">
+                <option value="3">3</option>
+                <option value="5" selected>5</option>
+                <option value="10">10</option>
+                <option value="15">15</option>
+              </select>
+            </label>
+            <label class="toggle-wrap">
+              <input type="checkbox" id="searchExpandGraph" checked />
+              <span>Mở rộng Neo4j 1-hop</span>
+            </label>
+            <label class="toggle-wrap">
+              <input type="checkbox" id="searchOnlyActive" />
+              <span>Chỉ văn bản còn hiệu lực</span>
+            </label>
+          </div>
+        </form>
+
+        <div class="detected-strip hidden" id="searchDetected"></div>
+        <div class="results-list" id="searchResults">
+          <div class="empty-state">
+            <p>Nhập từ khóa hoặc số Điều để kiểm thử kết quả truy xuất và điểm xếp hạng (Reranker score).</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: GRAPH INSPECTOR ==================== -->
+      <section class="tab-panel" id="tab-graph">
+        <div class="panel-header">
+          <div>
+            <h1>Đồ thị Pháp lý (Neo4j Article Inspector)</h1>
+            <p class="subtitle">Trực quan hóa cấu trúc phân cấp và mạng lưới dẫn chiếu (REFERENCES, AMENDS, GUIDES, REPLACES)</p>
+          </div>
+        </div>
+
+        <form class="search-bar-card" id="graphForm">
+          <div class="search-row-main">
+            <input
+              type="text"
+              id="graphNodeInput"
+              class="input-lg"
+              placeholder="Nhập node_id Điều luật (VD: 45_2019_QH14:Dieu_36)"
+              required
+            />
+            <button type="submit" class="btn btn-primary" id="graphLoadBtn">Xem Đồ thị</button>
+          </div>
+          <div class="quick-chips" id="graphQuickChips">
+            <span class="chip-label">Chọn nhanh:</span>
+          </div>
+        </form>
+
+        <div class="graph-workspace" id="graphWorkspace">
+          <div class="empty-state">
+            <p>Chọn một Điều luật từ kết quả tra cứu hoặc nhập <code>node_id</code> (ví dụ <code>45_2019_QH14:Dieu_36</code>) để xem đồ thị quan hệ.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: INGESTION & DOCS ==================== -->
+      <section class="tab-panel" id="tab-ingest">
+        <div class="panel-header">
+          <div>
+            <h1>Nạp Văn bản &amp; Kho Pháp luật</h1>
+            <p class="subtitle">Tự động chuẩn hóa cấu trúc Chương → Mục → Điều → Khoản → Điểm và đồng bộ vào Neo4j &amp; Qdrant</p>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="refreshDocsBtn">Tải lại danh sách</button>
+        </div>
+
+        <div class="ingest-grid">
+          <!-- Upload Card -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Tải lên file văn bản</h3>
+              <span class="badge badge-neutral">.txt · .md · .docx · .pdf</span>
+            </div>
+            <form id="uploadForm">
+              <div class="dropzone" id="dropzone">
+                <input type="file" id="fileInput" accept=".txt,.md,.docx,.pdf" hidden />
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <p class="dropzone-title" id="dropzoneLabel">Kéo thả file vào đây hoặc <span>chọn file</span></p>
+                <p class="dropzone-hint">Hệ thống sẽ tự động trích xuất metadata nếu để trống các trường ghi đè</p>
+              </div>
+
+              <details class="meta-override">
+                <summary>Ghi đè Metadata (tùy chọn)</summary>
+                <div class="form-grid-2">
+                  <input type="text" name="title" class="input-sm" placeholder="Tên văn bản (VD: BỘ LUẬT LAO ĐỘNG)" />
+                  <input type="text" name="number" class="input-sm" placeholder="Số hiệu (VD: 45/2019/QH14)" />
+                  <input type="text" name="doc_type" class="input-sm" placeholder="Loại VB (Bộ luật, Luật, Nghị định...)" />
+                  <input type="text" name="effective_date" class="input-sm" placeholder="Ngày hiệu lực (DD/MM/YYYY)" />
+                  <input type="text" name="amends_documents" class="input-sm" placeholder="Sửa đổi VB (phân cách dấu phẩy)" />
+                  <input type="text" name="guides_documents" class="input-sm" placeholder="Hướng dẫn VB (phân cách dấu phẩy)" />
+                </div>
+              </details>
+
+              <button type="submit" class="btn btn-primary btn-full" id="uploadBtn">Nạp văn bản vào hệ thống</button>
+            </form>
+          </div>
+
+          <!-- Local Path Quick Ingest -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Nạp nhanh từ đường dẫn Server</h3>
+              <span class="badge badge-gold">Test nhanh</span>
+            </div>
+            <p class="card-desc">Dùng cho file hoặc thư mục đã có sẵn trên server. Bạn có thể nạp ngay file Bộ luật Lao động mẫu để kiểm thử toàn bộ pipeline.</p>
+
+            <form id="pathIngestForm" class="path-form">
+              <input
+                type="text"
+                id="localPathInput"
+                class="input-sm"
+                value="data/raw/bo_luat_lao_dong_mau.txt"
+                placeholder="VD: data/raw/bo_luat_lao_dong_mau.txt"
+                required
+              />
+              <button type="submit" class="btn btn-secondary btn-full" id="pathIngestBtn">Nạp từ đường dẫn này</button>
+            </form>
+
+            <div class="ingest-result hidden" id="ingestResult"></div>
+          </div>
+        </div>
+
+        <!-- Ingested Documents List -->
+        <div class="card docs-card">
+          <div class="card-header">
+            <h3>Văn bản đã nạp trên Neo4j</h3>
+            <span class="badge badge-neutral" id="docsCountBadge">0 văn bản</span>
+          </div>
+          <div id="docsTableWrap">
+            <div class="empty-state"><p>Đang tải danh sách văn bản...</p></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: DOCUMENT REVIEW (TÍNH NĂNG B) ==================== -->
+      <section class="tab-panel" id="tab-review">
+        <div class="panel-header">
+          <div>
+            <h1>Rà soát &amp; Kiểm tra Văn bản Doanh nghiệp</h1>
+            <p class="subtitle">Upload 1 hoặc nhiều file (.docx, .pdf, .txt, .md) để tóm tắt, chấm điểm Format Doanh nghiệp và kiểm tra xung đột Pháp luật &amp; Chính sách nội bộ</p>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom: 18px;">
+          <form id="reviewForm" class="ingest-form">
+            <div class="dropzone" id="reviewDropzone">
+              <input type="file" id="reviewFilesInput" accept=".txt,.md,.docx,.pdf" multiple hidden />
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <p class="dropzone-title" id="reviewDropLabel">Chọn hoặc kéo thả 1 hay nhiều file văn bản doanh nghiệp <span>tại đây</span></p>
+              <p class="dropzone-hint">Hỗ trợ Hợp đồng lao động, Hợp đồng dịch vụ, NDA, Quy chế nội bộ, Biên bản...</p>
+            </div>
+            <div class="form-grid-2" style="margin-top: 12px;">
+              <select id="reviewStyleProfile" class="select-sm">
+                <option value="corporate_default">Chuẩn Format: Văn bản Doanh nghiệp (Mặc định)</option>
+                <option value="nd30_2020_preset">Chuẩn Format: Nghị định 30/2020 (Công văn hành chính)</option>
+              </select>
+              <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;">
+                <input type="checkbox" id="reviewCheckEnterprise" checked />
+                Đối chiếu cả Kho Chính sách Nội bộ Doanh nghiệp
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary btn-full" id="runReviewBtn" style="margin-top: 12px;">Phân tích &amp; Rà soát Hồ sơ</button>
+          </form>
+        </div>
+
+        <div id="reviewResultWrap" class="hidden"></div>
+      </section>
+
+      <!-- ==================== TAB 6: TEMPLATE DRAFTING (TÍNH NĂNG C) ==================== -->
+      <section class="tab-panel" id="tab-draft">
+        <div class="panel-header">
+          <div>
+            <h1>Soạn văn bản theo Template</h1>
+            <p class="subtitle">Chọn mẫu từ Kho Template hoặc mô tả nhu cầu bằng tiếng Việt — AI tự bóc tách biến, rà soát pháp lý và xuất file .docx giữ nguyên định dạng gốc</p>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom: 18px;">
+          <form id="draftForm" class="ingest-form">
+            <div class="form-grid-2">
+              <select id="draftTemplateSelect" class="select-sm">
+                <option value="">-- Tự động chọn Template phù hợp nhất --</option>
+              </select>
+              <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;">
+                <input type="checkbox" id="draftComplianceCheck" checked />
+                Kiểm tra tuân thủ pháp luật trước khi xuất
+              </label>
+            </div>
+            <textarea id="draftPromptInput" rows="3" class="input-sm" style="margin-top:10px;width:100%;" placeholder="VD: Tạo hợp đồng lao động xác định thời hạn 24 tháng cho Nguyễn Văn An, vị trí Kỹ sư phần mềm, lương 25.000.000 VNĐ/tháng, thử việc 60 ngày, bắt đầu từ 01/01/2027..." required></textarea>
+            <div id="draftDynamicVars" class="dynamic-vars-grid"></div>
+            <button type="submit" class="btn btn-primary btn-full" id="runDraftBtn">Soạn thảo Văn bản</button>
+          </form>
+        </div>
+
+        <div id="draftResultWrap" class="hidden"></div>
+      </section>
+
+      <!-- ==================== TAB 7: ENTERPRISE REPO & TEMPLATES ==================== -->
+      <section class="tab-panel" id="tab-enterprise">
+        <div class="panel-header">
+          <div>
+            <h1>Kho Tài liệu Doanh nghiệp &amp; Kho Template</h1>
+            <p class="subtitle">Quản lý Kho 2 (PostgreSQL + Qdrant + Neo4j :EnterpriseDoc) và Kho 3 (Template .docx + JSONB Schema)</p>
+          </div>
+        </div>
+
+        <div class="enterprise-grid">
+          <!-- Upload Enterprise Doc -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Nạp Tài liệu Doanh nghiệp (Kho 2)</h3>
+              <span class="badge badge-teal">Parent-Child + Graph</span>
+            </div>
+            <form id="entUploadForm" class="ingest-form">
+              <input type="file" id="entFileInput" accept=".txt,.md,.docx,.pdf" class="input-sm" required />
+              <div class="form-grid-2" style="margin-top:10px;">
+                <input type="text" id="entTitleInput" class="input-sm" placeholder="Tên tài liệu (VD: Nội quy lao động 2026)" />
+                <input type="text" id="entCodeInput" class="input-sm" placeholder="Mã tài liệu (VD: NQLD-2026)" />
+                <input type="text" id="entCategoryInput" class="input-sm" value="Quy chế nội bộ" placeholder="Phân loại" />
+                <input type="text" id="entDeptInput" class="input-sm" value="Toàn công ty" placeholder="Phòng ban áp dụng" />
+                <input type="text" id="entVersionInput" class="input-sm" value="1.0" placeholder="Phiên bản" />
+                <input type="text" id="entSupersedesInput" class="input-sm" placeholder="Thay thế doc_id cũ (nếu có)" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-full" style="margin-top:10px;" id="entUploadBtn">Nạp vào Kho Doanh nghiệp</button>
+            </form>
+          </div>
+
+          <!-- Upload Template -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Thêm Mẫu Văn bản mới (Kho 3)</h3>
+              <span class="badge badge-gold">docxtpl</span>
+            </div>
+            <form id="tplUploadForm" class="ingest-form">
+              <input type="file" id="tplFileInput" accept=".docx,.md,.txt" class="input-sm" required />
+              <div class="form-grid-2" style="margin-top:10px;">
+                <input type="text" id="tplNameInput" class="input-sm" placeholder="Tên mẫu (VD: Hợp đồng lao động chuẩn)" required />
+                <input type="text" id="tplCategoryInput" class="input-sm" value="Hợp đồng" placeholder="Nhóm mẫu (Hợp đồng, Quyết định...)" />
+              </div>
+              <input type="text" id="tplDescInput" class="input-sm" style="margin-top:10px;width:100%;" placeholder="Mô tả ngắn mục đích sử dụng mẫu..." />
+              <button type="submit" class="btn btn-secondary btn-full" style="margin-top:10px;" id="tplUploadBtn">Lưu Template &amp; Nhận diện Biến</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="enterprise-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3>Danh sách Tài liệu Doanh nghiệp</h3>
+              <span class="badge badge-neutral" id="entDocsCount">0 tài liệu</span>
+            </div>
+            <div id="entDocsList"><div class="empty-state"><p>Đang tải...</p></div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Danh sách Template Văn bản</h3>
+              <span class="badge badge-neutral" id="tplCount">0 mẫu</span>
+            </div>
+            <div id="tplList"><div class="empty-state"><p>Đang tải...</p></div></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/app.js?v=20261224e"></script>
+</body>
+</html>

@@ -1,0 +1,120 @@
+# Cấu hình Rule Cấu trúc & Trình bày (RuleEngine)
+# Áp dụng nguyên tắc "nhất quán với chính nó" (không ép cứng mẫu văn bản hành chính).
+
+structure:
+  heading_max_chars: 100
+  rules:
+    title:
+      enabled: true
+      severity: warning
+      max_chars: 150
+      description: "Tài liệu phải mở đầu bằng một tiêu đề (tối đa 150 ký tự)."
+    heading_levels:
+      enabled: true
+      severity: warning
+      description: "Không nhảy cấp tiêu đề (chỉ chạy khi tài liệu khai báo cấp mục bằng style/Markdown)."
+    empty_section:
+      enabled: true
+      severity: warning
+      description: "Mục không có nội dung bên dưới (loại trừ mục cha đứng ngay trên mục con)."
+    duplicate_heading:
+      enabled: true
+      severity: info
+      description: "Hai mục trùng tên nhau (sau khi bỏ phần số thứ tự ở đầu, không phân biệt hoa/thường)."
+    paragraph_length:
+      enabled: true
+      severity: info
+      max_chars: 1500
+      description: "Đoạn văn bản (không phải tiêu đề) dài vượt quá 1500 ký tự."
+    numbering:
+      enabled: false
+      severity: info
+      description: "Kiểm tra tính liên tục của dãy đánh số (tắt mặc định để tránh báo oan dãy đặc thù tiếng Việt)."
+
+consistency:
+  min_chars: 40
+  min_blocks: 4
+  min_dominance: 0.6
+  max_findings: 5
+  bold_heading_max_chars: 80
+  rules:
+    font:
+      enabled: true
+      min_chars: 0
+      severity: warning
+      description: "Phông chữ không nhất quán với phần còn lại."
+    size_pt:
+      enabled: true
+      min_chars: 0
+      tolerance_pt: 0.5
+      severity: warning
+      description: "Cỡ chữ không nhất quán với phần còn lại."
+    alignment:
+      enabled: true
+      min_chars: 40
+      severity: info
+      description: "Canh lề đoạn không nhất quán."
+    line_spacing:
+      enabled: true
+      min_chars: 40
+      tolerance: 0.05
+      severity: info
+      description: "Giãn dòng không nhất quán."
+    paragraph_spacing_pt:
+      enabled: true
+      min_chars: 40
+      tolerance_pt: 0.5
+      severity: info
+      description: "Khoảng cách sau mỗi đoạn (space_after_pt) không nhất quán."
+    first_line_indent_mm:
+      enabled: true
+      min_chars: 40
+      tolerance_mm: 2.0
+      require_indent: true
+      min_indent_mm: 8.0
+      max_indent_mm: 16.0
+      severity: warning
+      description: "Kiểm tra lùi đầu dòng (thụt dòng đầu đoạn) có nhất quán và đạt chuẩn (8mm - 16mm) hay không."
+
+administrative:
+  rules:
+    national_header:
+      enabled: true
+      severity: warning
+      description: "Kiểm tra Quốc hiệu (CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM) và Tiêu ngữ (Độc lập - Tự do - Hạnh phúc)."
+    date_location:
+      enabled: true
+      severity: info
+      description: "Kiểm tra dòng địa danh, ngày tháng năm ban hành/ký kết văn bản."
+    signature_block:
+      enabled: true
+      severity: warning
+      description: "Kiểm tra khu vực chữ ký / đại diện ký kết ở cuối văn bản."
+
+page:
+  size_mm:
+    enabled: true
+    severity: info
+    tolerance_mm: 3.0
+    standard_sizes_mm:
+      - name: A4
+        width: 210.0
+        height: 297.0
+      - name: A5
+        width: 148.0
+        height: 210.0
+      - name: Letter
+        width: 216.0
+        height: 279.0
+      - name: Legal
+        width: 216.0
+        height: 356.0
+  margin_mm:
+    enabled: true
+    severity: warning
+    min_mm: 10.0
+    max_mm: 50.0
+    tolerance_mm: 0.5
+    measured_only:
+      - top
+      - left

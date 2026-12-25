@@ -278,3 +278,222 @@ class ArticleGraphResponse(BaseModel):
     article: ArticleNode
     outgoing_relations: list[GraphNeighbor] = Field(default_factory=list)
     incoming_relations: list[GraphNeighbor] = Field(default_factory=list)
+
+
+# ==========================================
+# 3. Enterprise Documents, Audit & Template Models
+# ==========================================
+
+
+class EnterpriseDocMetadata(BaseModel):
+    doc_id: str
+    title: str
+    doc_code: str = ""
+    category: str = "Quy chế nội bộ"
+    department: str = "Toàn công ty"
+    version: str = "1.0"
+    effective_date: str = ""
+    status: str = "Đang có hiệu lực"
+    supersedes_doc_ids: list[str] = Field(default_factory=list)
+    amends_doc_ids: list[str] = Field(default_factory=list)
+    file_path: str = ""
+    sections_count: int = 0
+    clauses_count: int = 0
+    created_at: str = ""
+
+
+class EnterpriseSectionNode(BaseModel):
+    node_id: str
+    doc_id: str
+    title: str
+    summary_text: str = ""
+    full_text: str = ""
+    order: int = 0
+
+
+class EnterpriseClauseChunk(BaseModel):
+    node_id: str
+    qdrant_point_id: str
+    section_id: str
+    doc_id: str
+    doc_title: str
+    doc_code: str = ""
+    category: str = "Quy chế nội bộ"
+    department: str = "Toàn công ty"
+    section_title: str
+    raw_text: str
+    embedding_text: str
+    status: str = "Đang có hiệu lực"
+    order: int = 0
+
+
+class EnterpriseIngestResponse(BaseModel):
+    doc_id: str
+    title: str
+    doc_code: str
+    category: str
+    department: str
+    version: str
+    status: str
+    sections_count: int
+    clauses_count: int
+    superseded_docs: list[str] = Field(default_factory=list)
+    source_file: str
+
+
+class CorporateStyleProfile(BaseModel):
+    profile_id: str = "corporate_default"
+    name: str = "Chuẩn Văn bản Doanh nghiệp (Mặc định)"
+    allowed_fonts: list[str] = Field(default_factory=lambda: ["Times New Roman", "Arial", "Calibri"])
+    primary_font: str = "Times New Roman"
+    body_font_size_pt: float = 13.0
+    size_tolerance_pt: float = 1.5
+    min_line_spacing: float = 1.0
+    max_line_spacing: float = 1.6
+    require_national_header: bool = False
+    require_company_header_or_party_info: bool = True
+    require_signature_block: bool = True
+
+
+class FormatIssue(BaseModel):
+    rule_code: str
+    category: Literal["structure", "consistency", "page", "administrative", "skipped"] = "structure"
+    severity: Literal["HIGH", "MEDIUM", "LOW", "warning", "info", "skipped"] = "warning"
+    location: str
+    message: str
+    suggestion: str = ""
+
+
+class FormatAuditReport(BaseModel):
+    score: int = Field(..., ge=0, le=100)
+    profile_used: str
+    has_format_info: bool = True
+    total_paragraphs: int = 0
+    total_tables: int = 0
+    detected_fonts: list[str] = Field(default_factory=list)
+    skipped_groups: list[dict[str, str]] = Field(default_factory=list)
+    issues: list[FormatIssue] = Field(default_factory=list)
+
+
+class MechanicalFinding(BaseModel):
+    rule_code: str
+    type: Literal["spacing", "punctuation", "duplicate", "placeholder"]
+    severity: Literal["warning", "info"] = "warning"
+    start: int
+    end: int
+    excerpt: str
+    suggest: str = ""
+    message: str
+
+
+class TextReviewFinding(BaseModel):
+    type: Literal["spelling", "grammar", "wording", "logic", "missing"]
+    severity: Literal["warning", "info"] = "warning"
+    source: Literal["spell_llm", "review_llm"] = "review_llm"
+    quote: str
+    suggest: str = ""
+    reason: str = ""
+    start: int = -1
+    end: int = -1
+
+
+class ConflictFinding(BaseModel):
+    clause_id: str = ""
+    clause_excerpt: str
+    severity: Literal["CONFLICT", "WARNING", "MISSING", "COMPLIANT"]
+    source_scope: Literal["LAW", "ENTERPRISE_POLICY", "CROSS_DOCUMENT"] = "LAW"
+    legal_basis: str = ""
+    explanation: str
+    suggested_revision: str = ""
+
+
+class SingleFileReviewResult(BaseModel):
+    filename: str
+    doc_type_guess: str = "Văn bản doanh nghiệp"
+    executive_summary: str
+    key_entities: list[str] = Field(default_factory=list)
+    document_text: str = ""
+    format_report: FormatAuditReport
+    mechanical_findings: list[MechanicalFinding] = Field(default_factory=list)
+    spelling_findings: list[TextReviewFinding] = Field(default_factory=list)
+    text_review_findings: list[TextReviewFinding] = Field(default_factory=list)
+    conflict_findings: list[ConflictFinding] = Field(default_factory=list)
+
+
+class DocumentReviewResponse(BaseModel):
+    review_id: str
+    created_at: str
+    files_count: int
+    file_results: list[SingleFileReviewResult]
+    cross_document_findings: list[ConflictFinding] = Field(default_factory=list)
+    overall_risk_level: Literal["HIGH", "MEDIUM", "LOW"] = "LOW"
+
+
+class TemplateVariable(BaseModel):
+    key: str
+    label: str
+    var_type: Literal["text", "date", "number", "currency", "multiline"] = "text"
+    required: bool = True
+    default_value: str = ""
+    example: str = ""
+
+
+class TemplateRecord(BaseModel):
+    template_id: str
+    name: str
+    category: str = "Hợp đồng"
+    description: str = ""
+    file_ext: str = ".docx"
+    file_path: str = ""
+    variables_schema: list[TemplateVariable] = Field(default_factory=list)
+    created_at: str = ""
+
+
+class DraftFromTemplateRequest(BaseModel):
+    template_id: Optional[str] = None
+    user_prompt: str = Field(..., min_length=3)
+    variables: dict[str, str] = Field(default_factory=dict)
+    run_compliance_check: bool = True
+
+
+class DraftFromTemplateResponse(BaseModel):
+    draft_id: str
+    template_id: str
+    template_name: str
+    status: Literal["READY", "NEEDS_MORE_INFO"]
+    extracted_variables: dict[str, str]
+    missing_required_variables: list[TemplateVariable] = Field(default_factory=list)
+    compliance_warnings: list[str] = Field(default_factory=list)
+    preview_text: str = ""
+    download_url: str = ""
+
+
+class MultiSourceCitation(BaseModel):
+    source_type: Literal["LAW", "ENTERPRISE"]
+    source_id: str
+    title: str
+    code_or_number: str
+    heading: str
+    status: str
+    retrieval_source: str = ""
+    excerpt: str = ""
+
+
+class EnterpriseChatRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    history: list[ChatMessage] = Field(default_factory=list)
+    knowledge_scope: Literal["auto", "legal", "enterprise", "general"] = "auto"
+    doc_number_filter: Optional[str] = None
+    enterprise_category_filter: Optional[str] = None
+    top_k: int = Field(default=5, ge=1, le=12)
+    stream: bool = False
+
+
+class EnterpriseChatResponse(BaseModel):
+    question: str
+    intent: str
+    standalone_query: str
+    knowledge_scope_used: str
+    answer: str
+    citations: list[MultiSourceCitation] = Field(default_factory=list)
+    legal_contexts: list[RetrievedArticleContext] = Field(default_factory=list)

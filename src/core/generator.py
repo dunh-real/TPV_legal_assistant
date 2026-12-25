@@ -1,7 +1,7 @@
 import json
 from collections.abc import Iterator
 from functools import lru_cache
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -149,6 +149,168 @@ class LegalAnswerGenerator:
         if self.settings.strip_thinking_output:
             return strip_reasoning_trace(raw_answer)
         return raw_answer
+
+    # ==========================================
+    # Multi-Source Enterprise + Legal + General Chat
+    # ==========================================
+
+    @staticmethod
+    def format_enterprise_dossier(enterprise_contexts: list[dict[str, Any]]) -> str:
+        if not enterprise_contexts:
+            return "Không tìm thấy tài liệu nội bộ doanh nghiệp liên quan."
+
+        blocks: list[str] = []
+        for idx, ent in enumerate(enterprise_contexts, start=1):
+            lines = [
+                f"--- TÀI LIỆU DOANH NGHIỆP #{idx} [{ent.get('category', '')} | {ent.get('department', '')}] ---",
+                f"Tên tài liệu: {ent.get('doc_title', '')} | Mã/Phiên bản: {ent.get('doc_code') or ent.get('version', '')}",
+                f"Mục: {ent.get('section_title', '')} | Tình trạng: {ent.get('status', '')}",
+            ]
+            if ent.get("superseded_by"):
+                lines.append(f"⚠️ Đã bị thay thế bởi: {', '.join(ent['superseded_by'])}")
+            if ent.get("amended_by"):
+                lines.append(f"ℹ️ Đã được sửa đổi bởi: {', '.join(ent['amended_by'])}")
+            lines.append("Nội dung quy định nội bộ:")
+            lines.append(str(ent.get("content", "")).strip())
+            blocks.append("\n".join(lines))
+        return "\n\n".join(blocks)
+
+    def _build_multi_source_messages(
+        self,
+        question: str,
+        scope_used: str,
+        legal_contexts: list[RetrievedArticleContext],
+        enterprise_contexts: list[dict[str, Any]],
+        suggested_templates: list[dict[str, Any]],
+        history: Optional[list[ChatMessage]] = None,
+    ) -> list[dict[str, str]]:
+        if scope_used == "general":
+            sys_prompt = (
+                "Bạn là Trợ lý AI Doanh nghiệp & Pháp lý Việt Nam thông minh, thân thiện. "
+                "Hãy trả lời câu hỏi kiến thức chung, nghiệp vụ nhân sự/vận hành hoặc yêu cầu soạn thảo thông thường của người dùng "
+                "một cách rõ ràng, thực tế và lịch sự bằng tiếng Việt."
+            )
+            msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+            for m in (history or [])[-6:]:
+                msgs.append({"role": m.role, "content": m.content})
+            msgs.append({"role": "user", "content": question.strip()})
+            return msgs
+
+        if scope_used == "template":
+            tpl_lines = [
+                f"- {t.get('name')} (ID: `{t.get('template_id')}`, Nhóm: {t.get('category')}): {t.get('description', '')}"
+                for t in suggested_templates
+            ]
+            tpl_info = "\n".join(tpl_lines) if tpl_lines else "Hiện chưa có mẫu phù hợp trong Kho Template."
+            sys_prompt = (
+                "Bạn là Trợ lý Soạn thảo Văn bản Doanh nghiệp. Hãy giới thiệu mẫu văn bản phù hợp nhất từ danh sách sau "
+                "và hướng dẫn người dùng chuyển sang tab 'Soạn thảo theo Template' hoặc cung cấp các thông tin cần điền."
+            )
+            return [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": f"[KHO TEMPLATE GỢI Ý]\n{tpl_info}\n\n[YÊU CẦU]\n{question.strip()}"},
+            ]
+
+        legal_dossier = self.format_legal_dossier(legal_contexts)
+        ent_dossier = self.format_enterprise_dossier(enterprise_contexts)
+        multi_sys_prompt = """Bạn là Trợ lý Pháp lý & Quản trị Doanh nghiệp Việt Nam.
+QUY TẮC BẮT BUỘC:
+1. Phân tách rạch ròi nguồn thông tin:
+   - Quy định nhà nước: trích dẫn rõ **Khoản – Điều – Tên văn bản (Số hiệu)** từ [HỒ SƠ PHÁP LUẬT].
+   - Quy định nội bộ: trích dẫn rõ **Mục – Tên tài liệu doanh nghiệp (Mã/Phiên bản)** từ [HỒ SƠ TÀI LIỆU DOANH NGHIỆP].
+2. Nếu có sự ĐỐI CHIẾU hoặc MÂU THUẪN giữa quy định công ty và pháp luật Việt Nam (ví dụ quy chế công ty thấp hơn quyền lợi tối thiểu trong luật), BẮT BUỘC phải chỉ rõ điểm xung đột và nhấn mạnh nguyên tắc ưu tiên tuân thủ pháp luật.
+3. Không bịa đặt số Điều luật hoặc quy định nội bộ không có trong hồ sơ. Nếu thiếu dữ liệu ở kho nào, hãy nêu rõ."""
+
+        msgs = [{"role": "system", "content": multi_sys_prompt}]
+        for m in (history or [])[-6:]:
+            msgs.append({"role": m.role, "content": m.content})
+
+        parts: list[str] = []
+        if scope_used in {"legal", "hybrid"}:
+            parts.append(f"[HỒ SƠ PHÁP LUẬT]\n{legal_dossier}")
+        if scope_used in {"enterprise", "hybrid"}:
+            parts.append(f"[HỒ SƠ TÀI LIỆU DOANH NGHIỆP]\n{ent_dossier}")
+        parts.append(f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{question.strip()}")
+
+        msgs.append({"role": "user", "content": "\n\n".join(parts)})
+        return msgs
+
+    def generate_multi_source(
+        self,
+        question: str,
+        retrieval_bundle: dict[str, Any],
+        history: Optional[list[ChatMessage]] = None,
+    ) -> str:
+        analyzed: AnalyzedQuery = retrieval_bundle["analyzed"]
+        scope_used: str = retrieval_bundle["scope_used"]
+        legal_contexts: list[RetrievedArticleContext] = retrieval_bundle["legal_contexts"]
+        enterprise_contexts: list[dict[str, Any]] = retrieval_bundle["enterprise_contexts"]
+        suggested_templates: list[dict[str, Any]] = retrieval_bundle.get("suggested_templates", [])
+
+        if scope_used in {"chitchat", "clarification"} and analyzed.direct_reply:
+            return analyzed.direct_reply
+
+        if scope_used == "legal" and not legal_contexts:
+            return "Hiện chưa tìm thấy văn bản pháp luật liên quan trong cơ sở dữ liệu để giải đáp câu hỏi này."
+        if scope_used == "enterprise" and not enterprise_contexts:
+            return "Hiện chưa tìm thấy tài liệu nội bộ doanh nghiệp nào phù hợp trong Kho Tài liệu Doanh nghiệp."
+        if scope_used == "hybrid" and not legal_contexts and not enterprise_contexts:
+            return "Chưa tìm thấy dữ liệu phù hợp trong cả Kho Pháp luật và Kho Tài liệu Doanh nghiệp."
+
+        msgs = self._build_multi_source_messages(
+            question=question,
+            scope_used=scope_used,
+            legal_contexts=legal_contexts,
+            enterprise_contexts=enterprise_contexts,
+            suggested_templates=suggested_templates,
+            history=history,
+        )
+        raw = (
+            self._generate_openai_compatible(msgs)
+            if self.settings.llm_provider == "openai_compatible"
+            else self._generate_ollama(msgs)
+        )
+        return strip_reasoning_trace(raw) if self.settings.strip_thinking_output else raw
+
+    def stream_generate_multi_source(
+        self,
+        question: str,
+        retrieval_bundle: dict[str, Any],
+        history: Optional[list[ChatMessage]] = None,
+    ) -> Iterator[str]:
+        analyzed: AnalyzedQuery = retrieval_bundle["analyzed"]
+        scope_used: str = retrieval_bundle["scope_used"]
+        legal_contexts: list[RetrievedArticleContext] = retrieval_bundle["legal_contexts"]
+        enterprise_contexts: list[dict[str, Any]] = retrieval_bundle["enterprise_contexts"]
+        suggested_templates: list[dict[str, Any]] = retrieval_bundle.get("suggested_templates", [])
+
+        if scope_used in {"chitchat", "clarification"} and analyzed.direct_reply:
+            yield analyzed.direct_reply
+            return
+        if scope_used == "legal" and not legal_contexts:
+            yield "Hiện chưa tìm thấy văn bản pháp luật liên quan trong cơ sở dữ liệu để giải đáp câu hỏi này."
+            return
+        if scope_used == "enterprise" and not enterprise_contexts:
+            yield "Hiện chưa tìm thấy tài liệu nội bộ doanh nghiệp nào phù hợp trong Kho Tài liệu Doanh nghiệp."
+            return
+
+        msgs = self._build_multi_source_messages(
+            question=question,
+            scope_used=scope_used,
+            legal_contexts=legal_contexts,
+            enterprise_contexts=enterprise_contexts,
+            suggested_templates=suggested_templates,
+            history=history,
+        )
+        raw_stream = (
+            self._stream_openai_compatible(msgs)
+            if self.settings.llm_provider == "openai_compatible"
+            else self._stream_ollama(msgs)
+        )
+        if not self.settings.strip_thinking_output:
+            yield from raw_stream
+            return
+        yield from self._filter_thinking_from_stream(raw_stream)
 
     def stream_generate(
         self,
