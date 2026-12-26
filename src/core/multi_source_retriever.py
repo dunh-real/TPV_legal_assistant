@@ -245,10 +245,10 @@ class MultiSourceRetriever:
         )
 
         planned_calls = analyzed.tool_calls or []
-        law_call = next((c for c in planned_calls if c.tool == "search_vietnamese_law"), None)
+        law_calls = [c for c in planned_calls if c.tool == "search_vietnamese_law"][:3]
         ent_call = next((c for c in planned_calls if c.tool == "search_enterprise_docs"), None)
 
-        if not law_call and not ent_call:
+        if not law_calls and not ent_call:
             scope_used = (
                 "chitchat"
                 if analyzed.intent == "chitchat"
@@ -262,39 +262,70 @@ class MultiSourceRetriever:
                 "suggested_templates": [],
             }
 
-        legal_contexts: list[RetrievedArticleContext] = []
-        enterprise_contexts: list[dict[str, Any]] = []
-
-        if law_call and ent_call:
-            scope_used = "hybrid"
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                fut_legal = pool.submit(
-                    self.legal_retriever.retrieve,
-                    query=law_call.query,
+        def _run_legal_subqueries() -> list[RetrievedArticleContext]:
+            if len(law_calls) == 1:
+                _, ctxs = self.legal_retriever.retrieve(
+                    query=law_calls[0].query,
                     history=None,
                     doc_number_filter=doc_number_filter,
                     top_k=top_k,
                     expand_graph=True,
                     use_router=False,
                 )
+                return ctxs
+
+            per_call_k = max(5, top_k)
+            all_lists: list[list[RetrievedArticleContext]] = []
+            with ThreadPoolExecutor(max_workers=len(law_calls)) as sub_pool:
+                futs = [
+                    sub_pool.submit(
+                        self.legal_retriever.retrieve,
+                        query=lc.query,
+                        history=None,
+                        doc_number_filter=doc_number_filter,
+                        top_k=per_call_k,
+                        expand_graph=True,
+                        use_router=False,
+                    )
+                    for lc in law_calls
+                ]
+                for f in futs:
+                    _, ctxs = f.result()
+                    all_lists.append(ctxs)
+
+            # Hợp nhất theo vòng tròn (round-robin) để mỗi hành vi đều có điều luật đại diện, loại trùng theo article_id
+            merged: dict[str, RetrievedArticleContext] = {}
+            max_len = max((len(lst) for lst in all_lists), default=0)
+            max_total = max(top_k, min(len(law_calls) * 4, 12))
+            for i in range(max_len):
+                for lst in all_lists:
+                    if i >= len(lst):
+                        continue
+                    ctx = lst[i]
+                    if ctx.article_id not in merged or ctx.score > merged[ctx.article_id].score:
+                        merged[ctx.article_id] = ctx
+                if len(merged) >= max_total:
+                    break
+            return list(merged.values())[:max_total]
+
+        legal_contexts: list[RetrievedArticleContext] = []
+        enterprise_contexts: list[dict[str, Any]] = []
+
+        if law_calls and ent_call:
+            scope_used = "hybrid"
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_legal = pool.submit(_run_legal_subqueries)
                 fut_ent = pool.submit(
                     self.retrieve_enterprise_contexts,
                     query=ent_call.query,
                     category_filter=enterprise_category_filter,
                     top_k=top_k,
                 )
-                _, legal_contexts = fut_legal.result()
+                legal_contexts = fut_legal.result()
                 enterprise_contexts = fut_ent.result()
-        elif law_call:
+        elif law_calls:
             scope_used = "legal"
-            _, legal_contexts = self.legal_retriever.retrieve(
-                query=law_call.query,
-                history=None,
-                doc_number_filter=doc_number_filter,
-                top_k=top_k,
-                expand_graph=True,
-                use_router=False,
-            )
+            legal_contexts = _run_legal_subqueries()
         else:
             scope_used = "enterprise"
             enterprise_contexts = self.retrieve_enterprise_contexts(

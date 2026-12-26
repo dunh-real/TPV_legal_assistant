@@ -54,11 +54,13 @@ Trả về DUY NHẤT một JSON object hợp lệ:
 }
 
 Nguyên tắc quyết định:
-- Nếu là chào hỏi xã giao ("chitchat") hoặc câu hỏi quá mơ hồ ("clarification_needed"): để "tool_calls": [] và điền "direct_reply".
+- **Ưu tiên nối tiếp & bổ sung ngữ cảnh (Follow-up / Refinement)**: Nếu [TIN NHẮN MỚI NHẤT] là cụm từ ngắn, đại từ thay thế hoặc thông tin bổ sung đối tượng/điều kiện cho câu hỏi ở lượt ngay trước đó trong [LỊCH SỬ HỘI THOẠI] (VD: sau câu hỏi vượt đèn đỏ người dùng nhắn thêm "tôi đi ô tô", "còn xe máy thì sao", "hợp đồng 12 tháng", "nếu đã ký phụ lục thì sao"...), TUYỆT ĐỐI KHÔNG xếp vào "clarification_needed". Hãy gộp đầy đủ ngữ cảnh từ lượt trước với thông tin bổ sung mới để tạo thành câu "query" hoàn chỉnh, độc lập (VD: "Mức phạt tiền đối với người điều khiển xe ô tô có hành vi không chấp hành hiệu lệnh của đèn tín hiệu giao thông (vượt đèn đỏ)").
+- Chỉ phân loại là "chitchat" (chào hỏi/cảm ơn) hoặc "clarification_needed" (khi câu hỏi thực sự mơ hồ VÀ không liên quan/bổ sung cho lượt trước): để "tool_calls": [] và điền "direct_reply".
 - Nếu là câu hỏi kiến thức phổ thông, kỹ năng chung không cần tra cứu tài liệu nào ("general_knowledge"): để "tool_calls": [] và "direct_reply": "".
-- Nếu chỉ cần tra cứu Pháp luật ("legal_query"): "tool_calls" chỉ chứa 1 lệnh "search_vietnamese_law".
+- Nếu chỉ cần tra cứu Pháp luật ("legal_query"): dùng "search_vietnamese_law". **Nếu câu hỏi chứa nhiều hành vi hoặc vấn đề pháp lý tách biệt** (VD: vừa đốt nhà vừa lấy tiền; vừa hỏi mức phạt vừa hỏi thủ tục khởi kiện), hãy **tách thành 2–3 lệnh "search_vietnamese_law" riêng biệt**, mỗi lệnh chỉ tập trung đúng 1 hành vi/tội danh cụ thể (KHÔNG tự thêm tội danh khác mà người dùng không nêu).
 - Nếu chỉ cần tra cứu Tài liệu Doanh nghiệp ("enterprise_query"): "tool_calls" chỉ chứa 1 lệnh "search_enterprise_docs".
-- Nếu cần đối chiếu cả Luật lẫn Tài liệu Doanh nghiệp hoặc câu hỏi liên quan đến cả hai ("hybrid_legal_enterprise"): "tool_calls" chứa cả 2 lệnh với query phù hợp cho từng kho."""
+- Nếu cần đối chiếu cả Luật lẫn Tài liệu Doanh nghiệp hoặc câu hỏi liên quan đến cả hai ("hybrid_legal_enterprise"): "tool_calls" chứa cả 2 lệnh với query phù hợp cho từng kho.
+- Chuẩn hóa ngôn ngữ đời thường sang thuật ngữ pháp lý trong "query" của "search_vietnamese_law" (VD: "chém chết" -> "tội giết người"; "đốt nhà" -> "tội hủy hoại hoặc cố ý làm hư hỏng tài sản"; "lấy tiền" -> "tội cướp tài sản, trộm cắp tài sản"; "bỏ trốn" -> "trốn tránh trách nhiệm hình sự, tình tiết tăng nặng"; "đuổi việc" -> "đơn phương chấm dứt hợp đồng lao động, kỷ luật sa thải"), đồng thời giữ nguyên số Điều/số hiệu văn bản nếu có."""
 
 
 def strip_reasoning_trace(text: str) -> str:

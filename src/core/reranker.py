@@ -77,10 +77,16 @@ class LegalCrossEncoderReranker:
 
         pairs: list[tuple[str, str]] = []
         for cand in candidates:
-            snippet = f"[{cand.doc_title} ({cand.doc_number}) | {cand.article_heading}]\n{cand.content[:1600]}"
+            matched_prefix = ""
+            if cand.matched_clauses:
+                matched_prefix = "\n".join(cand.matched_clauses[:3]) + "\n---\n"
+            body = f"{matched_prefix}{cand.content}"[:1600]
+            snippet = f"[{cand.doc_title} ({cand.doc_number}) | {cand.article_heading}]\n{body}"
             pairs.append((query, snippet))
 
-        raw_scores = model.predict(pairs)
+        import torch
+
+        raw_scores = model.predict(pairs, activation_fn=torch.nn.Identity())
 
         bonus_map = {
             "direct_match": 0.35,
@@ -98,7 +104,8 @@ class LegalCrossEncoderReranker:
             # Lọc bỏ các điều luật hoàn toàn không liên quan (trừ khi người dùng hỏi đích danh số Điều đó)
             if raw_val < self.min_score and cand.retrieval_source != "direct_match":
                 continue
-            adjusted = raw_val + bonus_map.get(cand.retrieval_source, 0.0)
+            status_penalty = -1.5 if str(cand.status or "").strip().lower() == "hết hiệu lực" else 0.0
+            adjusted = raw_val + bonus_map.get(cand.retrieval_source, 0.0) + status_penalty
             rescored.append(cand.model_copy(update={"score": round(adjusted, 4)}))
 
         rescored.sort(key=lambda x: x.score, reverse=True)
@@ -127,7 +134,9 @@ class LegalCrossEncoderReranker:
             )
             for c in enterprise_contexts
         ]
-        raw_scores = model.predict(pairs)
+        import torch
+
+        raw_scores = model.predict(pairs, activation_fn=torch.nn.Identity())
 
         rescored: list[dict[str, Any]] = []
         for ctx, s in zip(enterprise_contexts, raw_scores):

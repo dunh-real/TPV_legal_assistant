@@ -112,7 +112,7 @@ class LegalGraphRAGRetriever:
 
         ordered_primary_ids = [
             aid for aid, _ in sorted(article_scores.items(), key=lambda x: x[1], reverse=True)
-        ][: max(final_k * 2, 10)]
+        ][: max(final_k * 6, 30)]
 
         # 3. Truy vấn Đồ thị Đa tầng trên Neo4j (kèm fallback tương thích nếu dùng mock cũ)
         if hasattr(self.neo4j, "fetch_articles_with_hierarchical_context"):
